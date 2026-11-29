@@ -56,8 +56,6 @@ async fn capabilities_inventory_operations_and_recovery() {
     let mut req = CreateEndpointRequest::offering(["PCMU"]);
     req.idempotency_key = Some("op-a".into());
     req.lease_ms = Some(60_000);
-    let mut fields = serde_json::Map::new();
-    fields.insert("external_id".into(), "call-9/a".into());
     let a = media.create_endpoint(req.clone()).await.unwrap();
     let op = media.operation("op-a", None).await.unwrap();
     assert_eq!(op.state, OperationState::Applied);
@@ -67,20 +65,13 @@ async fn capabilities_inventory_operations_and_recovery() {
         media.operation("op-none", None).await.unwrap().state,
         OperationState::NotFound
     );
-    media
-        .call(
-            "endpoint.create",
-            {
-                let mut f = fields.clone();
-                f.insert("codecs".into(), serde_json::json!(["PCMA"]));
-                f
-            },
-            None,
-        )
-        .await
-        .unwrap();
+    // A typed create with an external id: found by it.
+    let mut keyed = CreateEndpointRequest::offering(["PCMA"]);
+    keyed.external_id = Some("call-9/a".into());
+    let b = media.create_endpoint(keyed).await.unwrap();
     let found = media.lookup("call-9/a").await.unwrap();
     assert_eq!(found["state_of_id"], "live");
+    assert_eq!(found["endpoint_id"], b.endpoint_id.as_str());
     media
         .renew(&a.endpoint_id, Some(Duration::from_secs(30)))
         .await

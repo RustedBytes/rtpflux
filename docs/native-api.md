@@ -212,13 +212,13 @@ gives).
 | Operation | Fields | Result |
 |---|---|---|
 | `hello` | | `versions`, `operations`, `events`, `capabilities` (codecs, transports, PCM streaming and its rates, mixer), `limits` |
-| `endpoint.create` | `remote_sdp` (the remote side's offer, which the relay answers), or `codecs` (the relay offers these: `PCMU`, `PCMA`, `G722`, `G729`, `opus`, `AMR`, `AMR-WB`, `telephone-event`, `CN`); `session_id`, `label`, `lease_ms`, `options`, `external_id`, `replaces_generation`, `video` (`sfu`: an endpoint of a [video room](#video-rooms)) | `endpoint_id`, `session_id`, `generation`, `revision`, `state`, `sdp_type` (`answer` or `offer`), `sdp`, `warnings` |
+| `endpoint.create` | `remote_sdp` (the remote side's offer, which the relay answers), or `codecs` (the relay offers one audio section of these: `PCMU`, `PCMA`, `G722`, `G729`, `opus`, `AMR`, `AMR-WB`, `telephone-event`, `CN`), or `medias` (typed sections, video among them: see [The relay's own offers](#the-relays-own-offers)); `direction` (of the relay's offer); `session_id`, `label`, `lease_ms`, `options`, `external_id`, `replaces_generation`, `video` (`sfu`: an endpoint of a [video room](#video-rooms)) | `endpoint_id`, `session_id`, `generation`, `revision`, `state`, `sdp_type` (`answer` or `offer`), `sdp`, `warnings` |
 | `endpoint.apply_answer` | `endpoint_id`, `sdp`, `options` | `revision`, `state` |
-| `endpoint.prepare` | `endpoint_id`; `remote_sdp` (the remote side's re-offer), or `codecs` / `options` (the relay's re-offer), whichever side offered first | `pending_revision`, `sdp_type`, `sdp` |
+| `endpoint.prepare` | `endpoint_id`; `remote_sdp` (the remote side's re-offer), or the relay's re-offer: `medias` or `codecs` (new sections), or neither (the sections it has, again), with `direction` and `options`; whichever side offered first | `pending_revision`, `sdp_type`, `sdp` |
 | `endpoint.commit` | `endpoint_id`, `revision`; after the relay's re-offer, `sdp` (the answer) | `revision` |
 | `endpoint.abort` | `endpoint_id`, `revision` | `revision` (the committed one) |
 | `endpoint.destroy` | `endpoint_id` | `destroyed`, or `already: true`. Its playback and queue stop first (`playback.stopped`, `reason: "endpoint_destroyed"`); its recording is stopped and finished, its outcome reported after `endpoint.destroyed` |
-| `endpoint.query` | `endpoint_id` | The endpoint's snapshot, and `media` (its streams, statistics, RTCP, DTMF, as ng `query` reports them) |
+| `endpoint.query` | `endpoint_id`, `include_local_sdp` | The endpoint's snapshot, and `media` (its streams, statistics, RTCP, DTMF, as ng `query` reports them); with `include_local_sdp: true`, `local_sdp` and `local_sdp_type` (the SDP the relay last returned for it, committed: `offer` or `answer`) |
 | `endpoint.list` | | `endpoints` (snapshots), `destroyed` (recent tombstones), `global_seq` |
 | `endpoint.lookup` | `external_id` | The live endpoint's snapshot (`state_of_id: "live"`), or the destroyed one's id, generation and reason (`state_of_id: "destroyed"`) while its tombstone is kept |
 | `endpoint.renew` | `endpoint_id`, `lease_ms` (optional) | `lease_ms` |
@@ -376,6 +376,46 @@ affected: isolate the `ng` port from controllers that must be fenced.
 
 **Tenants.** Grants are signed for a tenant, and a connection
 authenticated as another tenant cannot use them.
+
+### The relay's own offers
+
+`endpoint.create` without `remote_sdp`, and `endpoint.prepare` for a
+re-offer by the relay, build the offer from sections:
+- `codecs`: one audio section of the relay's codecs.
+- `medias`: an ordered list of typed sections:
+  - `{"type": "audio", "codecs": [...]}`: audio of the relay's codecs;
+  - `{"type": "video" | "audio", "formats": [{"pt", "rtpmap", "fmtp",
+    "rtcp_fb": [...]}]}`: written exactly as given. The relay converts no
+    video, so the caller picks the formats: the other leg's, by payload
+    type.
+  - Either may have its own `direction`.
+- **Limits.** At most 4 sections, and 16 formats in each. A payload type
+  is static (0 to 34) or 96 to 127. `rtpmap` is
+  `<name>/<clock>[/<channels>]`, and a dynamic payload type must have
+  one. `fmtp` and `rtcp_fb` are single printable lines. Anything else is
+  `invalid`, and nothing is made.
+- `direction` (`sendrecv`, the default, `sendonly`, `recvonly`,
+  `inactive`): of every section without its own.
+- **A re-offer without `medias` or `codecs`** offers again the sections
+  the endpoint has, read from the SDP the relay last returned for it: in
+  order, with their formats and ports. A hold
+  (`{"direction": "sendonly"}`) of a video endpoint keeps its video.
+- Sections are relayed as they are and joined in order by
+  `bridge.attach`. Video RTP keeps its payload types.
+
+### SDP origin
+
+Every SDP the relay returns for an endpoint carries the relay's own
+origin (RFC 3264 §8):
+- `o=- <session> <version> IN IP4 <the relay's address>`;
+- the session id is chosen when the endpoint is made, and kept for its
+  life;
+- the version starts at 1, and grows by one with every SDP returned
+  (offers and answers);
+- an answer never carries the offerer's `o=` line;
+- a keyed retry returns the recorded SDP, at the same version;
+- the origin is saved with the state, so after a restart the next
+  version follows the last.
 
 ## Bridges
 

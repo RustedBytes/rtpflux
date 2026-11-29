@@ -36,6 +36,14 @@ pub struct CreateEndpointRequest {
     /// the first attempt's outcome.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idempotency_key: Option<String>,
+    /// The caller's stable key for it (unique per tenant): `lookup` finds
+    /// it, live or destroyed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    /// Make it again under an external id whose endpoint was destroyed:
+    /// that endpoint's generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replaces_generation: Option<u64>,
     #[serde(skip)]
     pub deadline: Option<Duration>,
 }
@@ -63,6 +71,8 @@ impl CreateEndpointRequest {
             lease_ms: None,
             options: None,
             idempotency_key: None,
+            external_id: None,
+            replaces_generation: None,
             deadline: None,
         }
     }

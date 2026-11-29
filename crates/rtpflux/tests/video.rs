@@ -529,7 +529,7 @@ fn cpu_of(prefix: &str) -> u64 {
 /// router's and the media workers' CPU, and what reached the subscribers.
 #[test]
 #[ignore = "a measurement"]
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 fn load() {
     const BROWSERS: usize = 10;
     const PPS: u64 = 170;

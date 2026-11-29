@@ -264,6 +264,9 @@ pub(super) struct Pending {
     /// The relay offered (the commit brings the answer); else the remote
     /// side did (answered at prepare).
     local: bool,
+    /// The SDP the relay returned for it, and its kind (`offer`,
+    /// `answer`): the endpoint's once committed.
+    sdp: Option<(String, String)>,
 }
 
 /// An endpoint of the native API.
@@ -306,6 +309,13 @@ pub(super) struct Endpoint {
     /// For a video room (`video: "sfu"`): its answers keep video to VP8
     /// and declare the slots' SSRCs.
     pub(super) video_sfu: bool,
+    /// Its SDP origin: session id, and the version of the last SDP
+    /// returned ([`super::origin`]).
+    pub(super) origin: (u64, u64),
+    /// The SDP the relay last returned for it (committed), and its kind
+    /// (`offer` or `answer`). Never logged nor put in events: it may hold
+    /// SRTP keys.
+    pub(super) local_sdp: Option<(String, String)>,
 }
 
 /// Where a recording is in its life (in the state file and on the wire
@@ -718,6 +728,55 @@ fn options(req: &Request<'_>) -> Result<Vec<(Vec<u8>, B)>, NativeError> {
 
 /// The request's `codecs` (the formats a local offer makes) as the
 /// entries' `codec: offer`.
+/// A request's `lease_ms`, at least [`MIN_LEASE_MS`].
+fn lease_of(req: &Request<'_>) -> Result<Option<u64>, NativeError> {
+    match req.u64("lease_ms")? {
+        Some(ms) if ms < MIN_LEASE_MS => Err(NativeError::invalid(format!(
+            "lease_ms: at least {MIN_LEASE_MS}"
+        ))),
+        l => Ok(l),
+    }
+}
+
+/// The sections of the relay's own offer: `medias` (typed sections), or
+/// `codecs` (one audio section).
+fn offer_medias(req: &Request<'_>, entries: &mut Vec<(Vec<u8>, B)>) -> Result<(), NativeError> {
+    let medias = super::medias::of_request(req.body)?;
+    let dir = req
+        .body
+        .get("direction")
+        .map(super::medias::direction)
+        .transpose()?;
+    match (medias, dir) {
+        (Some(m), dir) => {
+            entries.retain(|(k, _)| k != b"medias" && k != b"codec");
+            let m = match dir {
+                Some(d) => super::medias::with_direction(m, d),
+                None => m,
+            };
+            entries.push((b"medias".to_vec(), m));
+        }
+        // One audio section of `codecs`, in that direction.
+        (None, Some(d)) => {
+            let names = match req.body.get("codecs") {
+                Some(Json::Array(c)) => c.iter().filter_map(to_b).collect(),
+                _ => Vec::new(),
+            };
+            let mut section = vec![
+                (b"type".to_vec(), bytes(b"audio")),
+                (b"direction".to_vec(), bytes(d.as_bytes())),
+            ];
+            if !names.is_empty() {
+                section.push((b"codecs".to_vec(), B::List(names)));
+            }
+            entries.retain(|(k, _)| k != b"medias");
+            entries.push((b"medias".to_vec(), B::List(vec![B::Dict(section)])));
+        }
+        (None, None) => offer_codecs(req, entries),
+    }
+    Ok(())
+}
+
 fn offer_codecs(req: &Request<'_>, entries: &mut Vec<(Vec<u8>, B)>) {
     if let Some(Json::Array(codecs)) = req.body.get("codecs") {
         let names = codecs.iter().filter_map(to_b).collect();
@@ -1527,6 +1586,28 @@ impl Control {
         Ok(())
     }
 
+    /// `sdp`, the first returned for endpoint `id` (a `kind`): under its
+    /// origin, and kept as its local SDP.
+    fn returned(&mut self, id: &str, sdp: &str, kind: &str) -> String {
+        let sdp = self.stamp(id, sdp);
+        if let Some(e) = self.native.endpoints.get_mut(id) {
+            e.local_sdp = Some((sdp.clone(), kind.to_owned()));
+        }
+        sdp
+    }
+
+    /// `sdp`, returned for endpoint `id`, under its origin at the next
+    /// version.
+    fn stamp(&mut self, id: &str, sdp: &str) -> String {
+        let Some(e) = self.native.endpoints.get_mut(id) else {
+            return sdp.to_owned();
+        };
+        e.origin.1 += 1;
+        let out = super::origin::with_origin(sdp, e.origin.0, e.origin.1);
+        self.mark_dirty();
+        out
+    }
+
     fn native_create(&mut self, req: &Request<'_>) -> Result<Json, NativeError> {
         let video_sfu = super::video::sfu_option(req)?;
         self.check_endpoint_quota(req.tenant)?;
@@ -1552,14 +1633,7 @@ impl Control {
         if label.as_deref().is_some_and(|l| !valid_name(l)) {
             return Err(NativeError::invalid("label: not a name"));
         }
-        let lease = match req.u64("lease_ms")? {
-            Some(ms) if ms < MIN_LEASE_MS => {
-                return Err(NativeError::invalid(format!(
-                    "lease_ms: at least {MIN_LEASE_MS}"
-                )));
-            }
-            l => l,
-        };
+        let lease = lease_of(req)?;
         let id = random_id("ep-");
         let mut entries = options(req)?;
         entries.push((b"call-id".to_vec(), bytes(session.as_bytes())));
@@ -1572,7 +1646,7 @@ impl Control {
             entries.push((b"sdp".to_vec(), bytes(sdp)));
             (Kind::RemoteOffer, &b"create from offer"[..])
         } else {
-            offer_codecs(req, &mut entries);
+            offer_medias(req, &mut entries)?;
             (Kind::LocalOffer, &b"create"[..])
         };
         let (r, warnings) = self.ng_run(command, entries)?;
@@ -1601,6 +1675,8 @@ impl Control {
             topology_state: None,
             events_indeterminate: false,
             video_sfu,
+            origin: (super::origin::new_session(), 0),
+            local_sdp: None,
         };
         self.native.endpoints.insert(id.clone(), ep);
         if let Some(x) = external_id {
@@ -1619,6 +1695,7 @@ impl Control {
             self.endpoint_event(&id, "endpoint.ready", req.operation_id, json!({}));
         }
         let sdp = super::video::sfu_answer(video_sfu && ready, sdp, &id);
+        let sdp = self.returned(&id, &sdp, if ready { "answer" } else { "offer" });
         Ok(json!({
             "endpoint_id": id,
             "session_id": session,
@@ -1703,16 +1780,37 @@ impl Control {
             self.keep_checkpoint = false;
             run?
         } else {
-            offer_codecs(req, &mut entries);
+            if req.body.contains_key("medias") || req.body.contains_key("codecs") {
+                offer_medias(req, &mut entries)?;
+            } else {
+                // The sections it has, offered again (not an audio
+                // template: a hold must not drop its video).
+                let medias = ep
+                    .local_sdp
+                    .as_ref()
+                    .and_then(|(sdp, _)| super::medias::of_sdp(sdp))
+                    .ok_or_else(|| {
+                        NativeError::invalid("no sections to offer again: give medias (or codecs)")
+                    })?;
+                let medias = match req.body.get("direction") {
+                    Some(d) => super::medias::with_direction(medias, super::medias::direction(d)?),
+                    None => medias,
+                };
+                entries.retain(|(k, _)| k != b"medias");
+                entries.push((b"medias".to_vec(), medias));
+            }
             self.ng_run(b"create", entries)?
         };
         let sdp = self.reply_sdp(&r).unwrap_or_default();
         let sdp = super::video::sfu_answer(ep.video_sfu && remote.is_some(), sdp, &ep.id);
+        let sdp = self.stamp(&ep.id, &sdp);
+        let sdp_kind = if remote.is_some() { "answer" } else { "offer" };
         if let Some(e) = self.native.endpoints.get_mut(&ep.id) {
             e.pending = Some(Pending {
                 revision: pending_revision,
                 previous_remote: ep.remote_sdp.clone(),
                 local: remote.is_none(),
+                sdp: Some((sdp.clone(), sdp_kind.to_owned())),
             });
             if let Some(sdp) = &remote {
                 e.remote_sdp = Some(sdp.as_bytes().to_vec());
@@ -1762,9 +1860,13 @@ impl Control {
             self.mark_dirty();
         }
         if let Some(e) = self.native.endpoints.get_mut(&ep.id) {
-            e.pending = None;
+            // Its SDP is the one the relay returned at prepare now.
+            if let Some(sdp) = e.pending.take().and_then(|p| p.sdp) {
+                e.local_sdp = Some(sdp);
+            }
             e.revision = p.revision;
         }
+        self.mark_dirty();
         Ok(json!({"revision": p.revision, "warnings": warnings}))
     }
 
@@ -1922,6 +2024,20 @@ impl Control {
     fn native_query(&mut self, req: &Request<'_>) -> Result<Json, NativeError> {
         let ep = self.endpoint(req)?;
         let mut snap = Self::endpoint_snapshot(&ep);
+        // The SDP the relay last returned (committed), on request only: it
+        // may hold SRTP keys.
+        if req.body.get("include_local_sdp").and_then(Json::as_bool) == Some(true)
+            && let Some(o) = snap.as_object_mut()
+        {
+            o.insert(
+                "local_sdp".to_owned(),
+                json!(ep.local_sdp.as_ref().map(|l| &l.0)),
+            );
+            o.insert(
+                "local_sdp_type".to_owned(),
+                json!(ep.local_sdp.as_ref().map(|l| &l.1)),
+            );
+        }
         if let Some(o) = snap.as_object_mut() {
             o.insert("echo".to_owned(), json!(self.echoing(&ep)));
         }
@@ -3014,6 +3130,15 @@ impl Control {
                 playback: e.playback.as_ref().map(|p| p.0.clone()),
                 topology_revision: e.topology_revision,
                 video_sfu: e.video_sfu,
+                origin_session: e.origin.0,
+                origin_version: e.origin.1,
+                local_sdp: e.local_sdp.as_ref().map(|l| l.0.clone()),
+                local_sdp_type: e.local_sdp.as_ref().map(|l| l.1.clone()),
+                pending_sdp: e
+                    .pending
+                    .as_ref()
+                    .and_then(|p| p.sdp.as_ref())
+                    .map(|l| l.0.clone()),
             })
             .collect();
         v.sort_by_key(|e| e.generation);
@@ -3072,6 +3197,10 @@ impl Control {
                         .as_ref()
                         .map(|s| s.as_bytes().to_vec()),
                     local: e.pending_local,
+                    sdp: e.pending_sdp.clone().map(|sdp| {
+                        let kind = if e.pending_local { "offer" } else { "answer" };
+                        (sdp, kind.to_owned())
+                    }),
                 }),
                 bridged_to: e.bridged_to.clone(),
                 label: e.label.clone(),
@@ -3088,6 +3217,18 @@ impl Control {
                 topology_state: None,
                 events_indeterminate: false,
                 video_sfu: e.video_sfu,
+                // Saved by an older version: a session of its own now.
+                origin: if e.origin_session == 0 {
+                    (super::origin::new_session(), e.origin_version)
+                } else {
+                    (e.origin_session, e.origin_version)
+                },
+                local_sdp: e.local_sdp.clone().map(|s| {
+                    (
+                        s,
+                        e.local_sdp_type.clone().unwrap_or_else(|| "offer".into()),
+                    )
+                }),
             };
             if let Some(x) = &e.external_id {
                 self.native

@@ -147,6 +147,20 @@ pub struct SavedEndpoint {
     /// For a video room (`video: "sfu"`).
     #[serde(default)]
     pub video_sfu: bool,
+    /// Its SDP origin: session id and last version (0: saved by an older
+    /// version).
+    #[serde(default)]
+    pub origin_session: u64,
+    #[serde(default)]
+    pub origin_version: u64,
+    /// The SDP the relay last returned for it, its kind, and that of a
+    /// pending renegotiation.
+    #[serde(default)]
+    pub local_sdp: Option<String>,
+    #[serde(default)]
+    pub local_sdp_type: Option<String>,
+    #[serde(default)]
+    pub pending_sdp: Option<String>,
 }
 
 /// A media subscription (`subscribe request`).

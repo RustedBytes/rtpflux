@@ -54,8 +54,113 @@ fn format(name: &[u8]) -> Option<(u8, &'static str, Option<&'static str>)> {
     })
 }
 
-/// The template's sections: each one's codec names.
-fn sections<'a>(d: &Dict<'a>) -> Vec<Vec<&'a [u8]>> {
+/// One explicit format of a template section: its payload type, and the
+/// `a=rtpmap` value, `a=fmtp` value and `a=rtcp-fb` values written as
+/// given.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Format<'a> {
+    pt: u8,
+    rtpmap: Option<&'a [u8]>,
+    fmtp: Option<&'a [u8]>,
+    rtcp_fb: Vec<&'a [u8]>,
+}
+
+/// One section of the template, with its direction (`a=sendrecv` when
+/// not given).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Placed<'a> {
+    section: Section<'a>,
+    direction: Option<&'a [u8]>,
+}
+
+/// What a section is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Section<'a> {
+    /// Audio of the codecs named (the relay's own formats).
+    Codecs(Vec<&'a [u8]>),
+    /// A section of `media` (`audio`, `video`) with its formats as given
+    /// (the relay converts no video: the caller picks them); `rejected`:
+    /// offered with port 0.
+    Formats {
+        media: &'a [u8],
+        formats: Vec<Format<'a>>,
+        rejected: bool,
+    },
+}
+
+/// Sections of one template, at most.
+pub(super) const MAX_SECTIONS: usize = 4;
+/// Formats of one section, at most.
+pub(super) const MAX_FORMATS: usize = 16;
+
+/// Why an `a=rtpmap` value is not `<name>/<clock>[/<channels>]`.
+pub(super) fn rtpmap_ok(v: &[u8]) -> bool {
+    let parts: Vec<&[u8]> = v.split(|&c| c == b'/').collect();
+    let name_ok = parts.first().is_some_and(|n| {
+        !n.is_empty()
+            && n.len() <= 32
+            && n.iter()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(c))
+    });
+    let number = |p: &&[u8]| !p.is_empty() && p.len() <= 6 && p.iter().all(u8::is_ascii_digit);
+    name_ok && (2..=3).contains(&parts.len()) && parts.iter().skip(1).all(number)
+}
+
+/// Whether `v` (an `a=fmtp` or `a=rtcp-fb` value) is one printable line.
+fn line_ok(v: &[u8]) -> bool {
+    !v.is_empty() && v.len() <= 512 && v.iter().all(|&c| (0x20..0x7f).contains(&c))
+}
+
+/// A payload type a section may give: a static one, or 96 to 127.
+pub(super) fn pt_ok(pt: i64) -> bool {
+    (0..=34).contains(&pt) || (96..=127).contains(&pt)
+}
+
+/// The formats of a typed section (`formats`), checked.
+fn formats<'a>(list: &[Value<'a>]) -> Result<Vec<Format<'a>>, Error> {
+    if list.is_empty() || list.len() > MAX_FORMATS {
+        return Err(Error::unsupported(format!(
+            "create: a section has 1 to {MAX_FORMATS} formats"
+        )));
+    }
+    let mut out: Vec<Format<'a>> = Vec::with_capacity(list.len());
+    for f in list {
+        let Value::Dict(f) = f else {
+            return Err(Error::unsupported(
+                "create: a format is a dictionary".to_owned(),
+            ));
+        };
+        let pt = match f.get(b"pt") {
+            Some(Value::Int(n)) if pt_ok(n) => u8::try_from(n).unwrap_or(0),
+            _ => return Err(Error::unsupported("create: a format's pt".to_owned())),
+        };
+        if out.iter().any(|o| o.pt == pt) {
+            return Err(Error::unsupported(format!("create: pt {pt} twice")));
+        }
+        let rtpmap = f.get_bytes(b"rtpmap");
+        if rtpmap.is_some_and(|r| !rtpmap_ok(r)) || (rtpmap.is_none() && pt >= 96) {
+            return Err(Error::unsupported(format!("create: pt {pt}'s rtpmap")));
+        }
+        let fmtp = f.get_bytes(b"fmtp");
+        let rtcp_fb = super::args::strings(f.get(b"rtcp-fb").or_else(|| f.get(b"rtcp_fb")));
+        if fmtp.is_some_and(|v| !line_ok(v)) || rtcp_fb.iter().any(|v| !line_ok(v)) {
+            return Err(Error::unsupported(format!(
+                "create: pt {pt}'s fmtp or rtcp-fb"
+            )));
+        }
+        out.push(Format {
+            pt,
+            rtpmap,
+            fmtp,
+            rtcp_fb,
+        });
+    }
+    Ok(out)
+}
+
+/// The template's sections, from `medias` (each one typed, or audio of its
+/// `codecs`) or, without it, one audio section of `codec: offer`.
+fn sections<'a>(d: &Dict<'a>) -> Result<Vec<Placed<'a>>, Error> {
     let offer = match d.get(b"codec") {
         Some(Value::Dict(c)) => super::args::strings(c.get(b"offer")),
         _ => Vec::new(),
@@ -67,46 +172,125 @@ fn sections<'a>(d: &Dict<'a>) -> Vec<Vec<&'a [u8]>> {
             offer.clone()
         }
     };
-    match d.get(b"medias") {
-        Some(Value::List(l)) => l
-            .iter()
-            .map(|m| match m {
-                Value::Dict(m) => {
-                    let c = super::args::strings(m.get(b"codecs"));
-                    if c.is_empty() { default() } else { c }
+    let Some(Value::List(l)) = d.get(b"medias") else {
+        return Ok(vec![Placed {
+            section: Section::Codecs(default()),
+            direction: None,
+        }]);
+    };
+    let l: Vec<Value<'a>> = l.iter().collect();
+    if l.is_empty() || l.len() > MAX_SECTIONS {
+        return Err(Error::unsupported(format!(
+            "create: 1 to {MAX_SECTIONS} medias"
+        )));
+    }
+    l.iter()
+        .map(|m| {
+            let direction = match m {
+                Value::Dict(m) => m.get_bytes(b"direction"),
+                _ => None,
+            };
+            if direction.is_some_and(|d| {
+                !matches!(d, b"sendrecv" | b"sendonly" | b"recvonly" | b"inactive")
+            }) {
+                return Err(Error::unsupported(
+                    "create: a section's direction".to_owned(),
+                ));
+            }
+            section(m, &default).map(|section| Placed { section, direction })
+        })
+        .collect()
+}
+
+/// What one `medias` entry asks for.
+fn section<'a>(m: &Value<'a>, default: &dyn Fn() -> Vec<&'a [u8]>) -> Result<Section<'a>, Error> {
+    {
+        match m {
+            Value::Dict(m) => {
+                let media = m.get_bytes(b"type").unwrap_or(b"audio");
+                if !matches!(media, b"audio" | b"video") {
+                    return Err(Error::unsupported(format!(
+                        "create: media type {}",
+                        String::from_utf8_lossy(media)
+                    )));
                 }
-                _ => default(),
-            })
-            .collect(),
-        _ => vec![default()],
+                match m.get(b"formats") {
+                    Some(Value::List(f)) => Ok(Section::Formats {
+                        media,
+                        formats: formats(&f.iter().collect::<Vec<_>>())?,
+                        rejected: matches!(m.get(b"rejected"), Some(Value::Int(1))),
+                    }),
+                    Some(_) => Err(Error::unsupported("create: formats is a list".to_owned())),
+                    None if media == b"video" => Err(Error::unsupported(
+                        "create: a video section needs its formats".to_owned(),
+                    )),
+                    None => {
+                        let c = super::args::strings(m.get(b"codecs"));
+                        Ok(Section::Codecs(if c.is_empty() { default() } else { c }))
+                    }
+                }
+            }
+            _ => Ok(Section::Codecs(default())),
+        }
     }
 }
 
-/// The template SDP: audio sections with `codecs`, at no address.
-fn template(sections: &[Vec<&[u8]>]) -> Result<String, Error> {
+/// The template SDP: its sections at no address.
+fn template(sections: &[Placed<'_>]) -> Result<String, Error> {
     let mut sdp = format!(
         "v=0\r\no=- {} 1 IN IP4 0.0.0.0\r\ns=rtpflux\r\nc=IN IP4 0.0.0.0\r\nt=0 0\r\n",
         unix_now()
     );
-    for codecs in sections {
-        let mut formats = Vec::new();
-        for c in codecs {
-            let f = format(c).ok_or_else(|| {
-                Error::unsupported(format!("create: codec {}", String::from_utf8_lossy(c)))
-            })?;
-            if !formats.iter().any(|(pt, _, _)| *pt == f.0) {
-                formats.push(f);
+    for placed in sections {
+        match &placed.section {
+            Section::Codecs(codecs) => {
+                let mut formats = Vec::new();
+                for c in codecs {
+                    let f = format(c).ok_or_else(|| {
+                        Error::unsupported(format!("create: codec {}", String::from_utf8_lossy(c)))
+                    })?;
+                    if !formats.iter().any(|(pt, _, _)| *pt == f.0) {
+                        formats.push(f);
+                    }
+                }
+                let pts: Vec<String> = formats.iter().map(|f| f.0.to_string()).collect();
+                let _ = write!(sdp, "m=audio 9 RTP/AVP {}\r\n", pts.join(" "));
+                for (pt, map, fmtp) in &formats {
+                    let _ = write!(sdp, "a=rtpmap:{pt} {map}\r\n");
+                    if let Some(f) = fmtp {
+                        let _ = write!(sdp, "a=fmtp:{pt} {f}\r\n");
+                    }
+                }
+            }
+            Section::Formats {
+                media,
+                formats,
+                rejected,
+            } => {
+                let pts: Vec<String> = formats.iter().map(|f| f.pt.to_string()).collect();
+                let port = if *rejected { 0 } else { 9 };
+                let _ = write!(
+                    sdp,
+                    "m={} {port} RTP/AVP {}\r\n",
+                    String::from_utf8_lossy(media),
+                    pts.join(" ")
+                );
+                let text = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
+                for f in formats {
+                    if let Some(m) = f.rtpmap {
+                        let _ = write!(sdp, "a=rtpmap:{} {}\r\n", f.pt, text(m));
+                    }
+                    if let Some(v) = f.fmtp {
+                        let _ = write!(sdp, "a=fmtp:{} {}\r\n", f.pt, text(v));
+                    }
+                    for fb in &f.rtcp_fb {
+                        let _ = write!(sdp, "a=rtcp-fb:{} {}\r\n", f.pt, text(fb));
+                    }
+                }
             }
         }
-        let pts: Vec<String> = formats.iter().map(|f| f.0.to_string()).collect();
-        let _ = write!(sdp, "m=audio 9 RTP/AVP {}\r\n", pts.join(" "));
-        for (pt, map, fmtp) in &formats {
-            let _ = write!(sdp, "a=rtpmap:{pt} {map}\r\n");
-            if let Some(f) = fmtp {
-                let _ = write!(sdp, "a=fmtp:{pt} {f}\r\n");
-            }
-        }
-        sdp.push_str("a=sendrecv\r\n");
+        let direction = placed.direction.unwrap_or(b"sendrecv");
+        let _ = write!(sdp, "a={}\r\n", String::from_utf8_lossy(direction));
     }
     Ok(sdp)
 }
@@ -142,7 +326,7 @@ impl Control {
                 "create: a tag of the relay's own".to_owned(),
             ));
         }
-        let sdp = template(&sections(req))?;
+        let sdp = template(&sections(req)?)?;
         let creator = [CREATOR, &tag].concat();
         // A party created before (from either side's offer): a re-offer of
         // its dialog (its ports), whoever offered last.
@@ -374,12 +558,54 @@ mod tests {
 
     #[test]
     fn the_template_has_the_formats_asked_for() {
-        let t = template(&[vec![b"PCMA", b"opus", b"telephone-event", b"PCMA"]]).unwrap();
+        let codecs = |c: Vec<&'static [u8]>| Placed {
+            section: Section::Codecs(c),
+            direction: None,
+        };
+        let t = template(&[codecs(vec![b"PCMA", b"opus", b"telephone-event", b"PCMA"])]).unwrap();
         assert!(t.contains("m=audio 9 RTP/AVP 8 96 101\r\n"), "{t}");
         assert!(t.contains("a=rtpmap:96 opus/48000/2\r\n"));
         assert!(t.contains("a=fmtp:101 0-16\r\n"));
-        let two = template(&[vec![b"PCMU"], vec![b"G722"]]).unwrap();
+        let two = template(&[codecs(vec![b"PCMU"]), codecs(vec![b"G722"])]).unwrap();
         assert_eq!(two.matches("m=audio").count(), 2);
-        assert!(template(&[vec![b"frob"]]).is_err());
+        assert!(template(&[codecs(vec![b"frob"])]).is_err());
+        // A video section as given, and a rejected one.
+        let video = Section::Formats {
+            media: b"video",
+            formats: vec![Format {
+                pt: 96,
+                rtpmap: Some(b"H264/90000"),
+                fmtp: Some(b"packetization-mode=1"),
+                rtcp_fb: vec![b"nack", b"nack pli"],
+            }],
+            rejected: false,
+        };
+        let off = Section::Formats {
+            media: b"video",
+            formats: vec![Format {
+                pt: 97,
+                rtpmap: Some(b"VP8/90000"),
+                fmtp: None,
+                rtcp_fb: Vec::new(),
+            }],
+            rejected: true,
+        };
+        let placed = |section, direction| Placed { section, direction };
+        let t = template(&[
+            codecs(vec![b"PCMU"]),
+            placed(video, Some(b"sendonly".as_slice())),
+            placed(off, None),
+        ])
+        .unwrap();
+        assert!(t.contains("a=rtcp-fb:96 nack pli\r\na=sendonly\r\n"), "{t}");
+        assert!(t.contains("m=video 9 RTP/AVP 96\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\na=rtcp-fb:96 nack\r\na=rtcp-fb:96 nack pli\r\n"), "{t}");
+        assert!(t.contains("m=video 0 RTP/AVP 97\r\n"));
+        assert!(rtpmap_ok(b"opus/48000/2") && rtpmap_ok(b"VP8/90000"));
+        assert!(
+            !rtpmap_ok(b"VP8")
+                && !rtpmap_ok(b"VP8/")
+                && !rtpmap_ok(b"V P8/1")
+                && !rtpmap_ok(b"a/1/2/3")
+        );
     }
 }
