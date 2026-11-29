@@ -798,3 +798,72 @@ fn media_workers_never_panic() {
     );
     assert!(String::from_utf8_lossy(ctl.handle(&query).unwrap()).contains("2:ok"));
 }
+
+/// A RIFF/WAVE file: `format` (1 PCM, 6 A-law, 7 μ-law), `channels`,
+/// `rate`, `bits`, and `data`.
+fn wav(format: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
+    let block = channels * bits / 8;
+    let mut w = b"RIFF".to_vec();
+    w.extend_from_slice(&(36 + u32::try_from(data.len()).unwrap()).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&format.to_le_bytes());
+    w.extend_from_slice(&channels.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+    w.extend_from_slice(&block.to_le_bytes());
+    w.extend_from_slice(&bits.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&u32::try_from(data.len()).unwrap().to_le_bytes());
+    w.extend_from_slice(data);
+    w
+}
+
+/// Media files for `play media` come from requests too (inline, base64):
+/// neither the WAV reader nor the decoders (MP3, FLAC, WAV at other rates)
+/// may panic on what they are given.
+#[test]
+fn media_files_never_panic() {
+    use rtpflux::media_file::{load_media, load_wav};
+    let pcm: Vec<u8> = (0..800u16)
+        .flat_map(|i| i.wrapping_mul(97).to_le_bytes())
+        .collect();
+    let seeds: Vec<Vec<u8>> = vec![
+        wav(1, 1, 8000, 16, &pcm),
+        wav(7, 1, 8000, 8, &[0xff; 400]),
+        wav(6, 1, 8000, 8, &[0xd5; 400]),
+        wav(1, 2, 16_000, 16, &pcm),
+        wav(1, 1, 48_000, 16, &pcm),
+        wav(3, 1, 8000, 32, &pcm),
+        // MP3: an ID3 tag, then a frame header (MPEG-1 layer III, 128 kb/s,
+        // 44.1 kHz).
+        [
+            b"ID3\x03\x00\x00\x00\x00\x00\x00".as_slice(),
+            &[0xff, 0xfb, 0x90, 0x64],
+            &[0u8; 420],
+        ]
+        .concat(),
+        [&[0xffu8, 0xfb, 0x90, 0x64][..], &[0x55u8; 413]].concat(),
+        // FLAC: the marker and a STREAMINFO block.
+        [
+            b"fLaC".as_slice(),
+            &[0x80, 0, 0, 34],
+            &[0x10, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xf4, 0x00, 0xf0],
+            &[0u8; 20],
+        ]
+        .concat(),
+    ];
+    let seeds: Vec<&[u8]> = seeds.iter().map(Vec::as_slice).collect();
+    // Found by this fuzzer: 32769 channels overflowed the WAVE reader of
+    // the decoder (a panic with overflow checks on).
+    let mut wild = wav(1, 1, 48_000, 16, &pcm);
+    wild[22..24].copy_from_slice(&0x8001u16.to_le_bytes());
+    assert!(load_media(&wild, rtpflux_core::rtp::Pt::PCMU).is_err());
+    // The seeds themselves are files it can play.
+    assert!(load_wav(seeds[0], rtpflux_core::rtp::Pt::PCMU).is_ok());
+    assert!(load_media(seeds[3], rtpflux_core::rtp::Pt::PCMA).is_ok());
+    fuzz("media files", 3_000, inputs(&seeds, 2_000), |b| {
+        let _ = load_wav(b, rtpflux_core::rtp::Pt::PCMU);
+        let _ = load_media(b, rtpflux_core::rtp::Pt::PCMA);
+    });
+}

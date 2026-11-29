@@ -1162,6 +1162,44 @@ impl Control {
         })
     }
 
+    /// Why parties `a` and `b` cannot be connected, if they cannot: they
+    /// have no media type in common (nothing is changed then).
+    pub(super) fn unbridgeable(&self, a: &SessionKey, b: &SessionKey) -> Option<String> {
+        let n = |k: &SessionKey| self.party_legs(&k.0, &k.1).map_or(0, |l| l.len());
+        let (kx, ky) = (self.party_kinds(a, n(a))?, self.party_kinds(b, n(b))?);
+        (pair_by_kind(&kx, &ky).is_empty() && (!kx.is_empty() || !ky.is_empty())).then(|| {
+            format!(
+                "no media of the same type ({} and {})",
+                String::from_utf8_lossy(&kx.join(&b' ')),
+                String::from_utf8_lossy(&ky.join(&b' '))
+            )
+        })
+    }
+
+    /// The media type (`audio`, `video`, …) of each of party `key`'s
+    /// `n` sections, from its latest SDP; `None` when that is not known
+    /// or does not have `n` sections.
+    fn party_kinds(&self, key: &SessionKey, n: usize) -> Option<Vec<Vec<u8>>> {
+        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == key.0).collect();
+        keys.sort();
+        let sdp = keys.into_iter().find_map(|k| {
+            let s = &self.sessions[k];
+            parties::side_of(k, s, &key.1)?;
+            s.sdps.iter().find(|(t, _)| *t == key.1).map(|(_, sdp)| sdp)
+        })?;
+        let kinds: Vec<Vec<u8>> = sdp
+            .split(|&b| b == b'\n')
+            .filter_map(|l| l.strip_prefix(b"m="))
+            .map(|l| {
+                l.split(|&b| b == b' ')
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+            })
+            .collect();
+        (kinds.len() == n).then_some(kinds)
+    }
+
     /// `connect`: the party `from-tag` of `call-id` and the party
     /// `to-tag` of `to-call-id` (default: the same call) talk to each
     /// other, section by section; the parties they leave are detached.
@@ -1198,15 +1236,49 @@ impl Control {
     pub(super) fn connect_parties(&mut self, a: &SessionKey, b: &SessionKey) -> Result<(), Error> {
         let x = self.party_legs(&a.0, &a.1).ok_or(Error::UnknownCallOrTag)?;
         let y = self.party_legs(&b.0, &b.1).ok_or(Error::UnknownCallOrTag)?;
-        if x.len() != y.len() {
-            self.warnings.push(format!(
-                "connect: {} and {} media sections; the first {} are connected",
-                x.len(),
-                y.len(),
-                x.len().min(y.len())
-            ));
+        let pairs = if let (Some(kx), Some(ky)) =
+            (self.party_kinds(a, x.len()), self.party_kinds(b, y.len()))
+        {
+            // Audio with audio, video with video, in order: never one
+            // kind's packets into another's section.
+            if let Some(why) = self.unbridgeable(a, b) {
+                return Err(Error::unsupported(format!("connect: {why}")));
+            }
+            let pairs = pair_by_kind(&kx, &ky);
+            if pairs.len() < kx.len().max(ky.len()) {
+                self.warnings.push(format!(
+                    "connect: {} and {} media sections, {} of the same type connected; \
+                     the others are not",
+                    kx.len(),
+                    ky.len(),
+                    pairs.len()
+                ));
+            }
+            pairs
+        } else {
+            // Their SDPs not known (a state from an older version): in
+            // order.
+            if x.len() != y.len() {
+                self.warnings.push(format!(
+                    "connect: {} and {} media sections; the first {} are connected",
+                    x.len(),
+                    y.len(),
+                    x.len().min(y.len())
+                ));
+            }
+            (0..x.len().min(y.len())).map(|i| (i, i)).collect()
+        };
+        let legs: Vec<_> = pairs
+            .into_iter()
+            .filter_map(|(i, j)| Some((x.get(i).copied().flatten()?, y.get(j).copied().flatten()?)))
+            .collect();
+        if legs.is_empty() {
+            self.warnings.push(
+                "connect: no media connected (the sections of the same type are rejected)"
+                    .to_owned(),
+            );
         }
-        for ((x, ax), (y, ay)) in x.into_iter().zip(y).filter_map(|(x, y)| Some((x?, y?))) {
+        for ((x, ax), (y, ay)) in legs {
             // Each one's audio converted to the other's codec, when they
             // differ and the relay converts both.
             let transcode = match (ax, ay) {
@@ -1620,5 +1692,43 @@ mod limits_tests {
         let r = offer(&mut c, "h", "t", "v=0\r\nm=audio 4000 RTP/AVP 0\r\n", &[]);
         assert!(r.contains("without a c= line"), "{r}");
         assert!(c.sessions.is_empty());
+    }
+}
+
+/// Sections of `x` and `y` paired by media type, in order: the first audio
+/// of each, the second, …; the first video of each, ….
+fn pair_by_kind(x: &[Vec<u8>], y: &[Vec<u8>]) -> Vec<(usize, usize)> {
+    let mut used = vec![false; y.len()];
+    let mut pairs = Vec::new();
+    for (i, k) in x.iter().enumerate() {
+        if let Some(j) = (0..y.len()).find(|&j| !used[j] && y[j] == *k) {
+            used[j] = true;
+            pairs.push((i, j));
+        }
+    }
+    pairs
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::pair_by_kind;
+
+    fn k(v: &[&str]) -> Vec<Vec<u8>> {
+        v.iter().map(|s| s.as_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn sections_pair_by_type_in_order() {
+        assert_eq!(pair_by_kind(&k(&["audio"]), &k(&["audio"])), [(0, 0)]);
+        assert_eq!(pair_by_kind(&k(&["audio"]), &k(&["video"])), []);
+        assert_eq!(
+            pair_by_kind(&k(&["audio", "video"]), &k(&["video", "audio"])),
+            [(0, 1), (1, 0)]
+        );
+        assert_eq!(
+            pair_by_kind(&k(&["audio", "audio", "video"]), &k(&["audio", "video"])),
+            [(0, 0), (2, 1)]
+        );
+        assert_eq!(pair_by_kind(&k(&[]), &k(&["audio"])), []);
     }
 }

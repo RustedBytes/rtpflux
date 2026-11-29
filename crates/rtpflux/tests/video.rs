@@ -728,3 +728,152 @@ fn a_renegotiated_or_destroyed_subscriber() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// What a router refuses, and a router destroyed with a published track
+/// and a subscription: their removal is told, and the publisher's section
+/// is free again (published on another router, it reaches a subscriber
+/// there).
+#[test]
+#[allow(clippy::too_many_lines)] // Each refusal, then a destroy and a reuse.
+fn refusals_and_a_router_destroyed_while_in_use() {
+    let dir = temp_dir("edges");
+    let (daemon, sock) = relay(&dir, 64_900);
+    let mut ctl = Client::connect(&sock).unwrap();
+    let code = |r: Result<Value, rtpflux_client::ClientError>| {
+        r.unwrap_err().code().unwrap_or("none").to_owned()
+    };
+    // Routers and mixers.
+    assert_eq!(
+        code(ctl.call("video.router.create", json!({"mixer_id": 999}))),
+        "not_found"
+    );
+    let mixer = ctl.call("mixer.create", json!({})).unwrap()["mixer_id"].clone();
+    let router = ctl
+        .call("video.router.create", json!({"mixer_id": mixer}))
+        .unwrap()["router_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        code(ctl.call("video.router.create", json!({"mixer_id": mixer}))),
+        "conflict",
+        "one router per mixer"
+    );
+    // Publishing: not from the relay's own offer, not a missing section.
+    let local = ctl
+        .call("endpoint.create", json!({"codecs": ["PCMU"]}))
+        .unwrap()["endpoint_id"]
+        .clone();
+    let refused = code(ctl.call(
+        "video.publish",
+        json!({"router_id": router, "endpoint_id": local, "mid": "1"}),
+    ));
+    assert!(
+        matches!(refused.as_str(), "conflict" | "invalid"),
+        "{refused}"
+    );
+    let a = browser(&mut ctl, &[("1", "sendonly")]);
+    assert_eq!(
+        code(ctl.call(
+            "video.publish",
+            json!({"router_id": router, "endpoint_id": a.id, "mid": "7"}),
+        )),
+        "not_found",
+        "no section 7"
+    );
+    let track = ctl
+        .call(
+            "video.publish",
+            json!({"router_id": router, "endpoint_id": a.id, "mid": "1"}),
+        )
+        .unwrap()["track_id"]
+        .as_u64()
+        .unwrap();
+    let b = browser(&mut ctl, &[("2", "recvonly")]);
+    let sub = ctl
+        .call(
+            "video.subscribe",
+            json!({"router_id": router, "endpoint_id": b.id, "slot_mid": "2", "track_id": track}),
+        )
+        .unwrap()["subscription_id"]
+        .as_u64()
+        .unwrap();
+    // video.set: an unknown subscription, a track of another router.
+    assert_eq!(
+        code(ctl.call(
+            "video.set",
+            json!({"subscription_id": 999, "track_id": track})
+        )),
+        "not_found"
+    );
+    let other = ctl.call("video.router.create", Value::Null).unwrap()["router_id"]
+        .as_u64()
+        .unwrap();
+    let c = browser(&mut ctl, &[("1", "sendonly")]);
+    let other_track = ctl
+        .call(
+            "video.publish",
+            json!({"router_id": other, "endpoint_id": c.id, "mid": "1"}),
+        )
+        .unwrap()["track_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        code(ctl.call(
+            "video.set",
+            json!({"subscription_id": sub, "track_id": other_track}),
+        )),
+        "not_found",
+        "a track of another router"
+    );
+    ctl.call("video.set", json!({"subscription_id": sub, "paused": true}))
+        .unwrap();
+
+    // The router destroyed while in use: its track and subscription go,
+    // and say so.
+    let mut watch = Client::connect(&sock).unwrap();
+    watch
+        .call(
+            "events.subscribe",
+            json!({"types": ["video.track.removed"]}),
+        )
+        .unwrap();
+    ctl.call("video.router.destroy", json!({"router_id": router}))
+        .unwrap();
+    let removed = watch
+        .wait_event("video.track.removed", Duration::from_secs(2))
+        .unwrap()
+        .expect("video.track.removed");
+    assert_eq!(removed["data"]["track_id"], track, "{removed}");
+    assert_eq!(
+        code(ctl.call("video.router.query", json!({"router_id": router}))),
+        "not_found"
+    );
+    // a's camera is free: published on the other router, it reaches a
+    // subscriber there.
+    let again = ctl
+        .call(
+            "video.publish",
+            json!({"router_id": other, "endpoint_id": a.id, "mid": "1"}),
+        )
+        .unwrap()["track_id"]
+        .clone();
+    ctl.call(
+        "video.subscribe",
+        json!({"router_id": other, "endpoint_id": b.id, "slot_mid": "2", "track_id": again}),
+    )
+    .unwrap();
+    for k in 0..5u16 {
+        a.sock
+            .send_to(&vp8(k, 3000 * u32::from(k), 0x0b0b_0b0b, k == 0), a.to)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (got, _) = receive(&b, 400);
+    assert!(
+        !got.is_empty(),
+        "the camera reaches the new router's subscriber"
+    );
+    drop((ctl, watch));
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -442,6 +442,12 @@ origin (RFC 3264 §8):
 | `bridge.attach` | `endpoint_id`, `peer_endpoint_id`; optionally `peer_expected_generation`, `peer_expected_revision`, `peer_expected_topology_revision` (with `expected_*` for `endpoint_id`) | `bridged_to`, `replaced` (the former peers, now alone) |
 | `bridge.detach` | `endpoint_id` | `detached`, `was_bridged_to` |
 
+**What is joined.** Sections are joined by media type, in order (audio
+with audio, video with video), as ng's `connect`; the others get a
+`warning`. Endpoints with no media type in common (audio and video only)
+are refused (`unsupported`) before anything changes: the bridges they had
+stay.
+
 **Topology revisions.**
 - Every endpoint has a `topology_revision`, which changes whenever what
   it is bridged to changes. Negotiation revisions do not.

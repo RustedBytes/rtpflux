@@ -168,6 +168,12 @@ pub fn load_media(bytes: &[u8], pt: Pt) -> Result<Vec<u8>, MediaError> {
     if wav.is_ok() || !bytes.starts_with(b"RIFF") && !looks_decodable(bytes) {
         return wav;
     }
+    // A WAVE header no file has (no channels, or thousands): not decoded.
+    if let Err(MediaError::NotMono8k { channels, .. }) = wav
+        && (channels == 0 || channels > MAX_CHANNELS)
+    {
+        return wav;
+    }
     let (rate, mono) = decode(bytes)?;
     if mono.is_empty() {
         return Err(MediaError::NoAudio);
@@ -196,8 +202,27 @@ fn looks_decodable(bytes: &[u8]) -> bool {
         || (bytes.len() > 1 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0)
 }
 
+/// The most channels a file to decode may have.
+const MAX_CHANNELS: u16 = 8;
+
 /// Decode with symphonia: the sample rate and the samples mixed to mono.
+///
+/// The decoders are another crate's code reading bytes a request may have
+/// sent: a panic in one is a file it cannot decode, never the end of the
+/// thread that asked (the control thread).
 fn decode(bytes: &[u8]) -> Result<(u32, Vec<f32>), MediaError> {
+    std::panic::catch_unwind(|| decode_unguarded(bytes)).unwrap_or_else(|_| {
+        log::warn!(
+            "media: the decoder failed on a file ({} octets)",
+            bytes.len()
+        );
+        Err(MediaError::Undecodable(
+            "the decoder failed on this file".to_owned(),
+        ))
+    })
+}
+
+fn decode_unguarded(bytes: &[u8]) -> Result<(u32, Vec<f32>), MediaError> {
     use symphonia::core::codecs::audio::AudioDecoderOptions;
     use symphonia::core::formats::FormatOptions;
     use symphonia::core::formats::TrackType;

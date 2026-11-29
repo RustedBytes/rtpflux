@@ -88,11 +88,39 @@ fn call(
     learning: Learning,
     strict: bool,
 ) -> CallPorts {
-    r.create_call(
-        side(Some(a.local_addr().unwrap()), learning, strict),
-        side(Some(b.local_addr().unwrap()), learning, strict),
-    )
-    .unwrap()
+    let ports = r
+        .create_call(
+            side(Some(a.local_addr().unwrap()), learning, strict),
+            side(Some(b.local_addr().unwrap()), learning, strict),
+        )
+        .unwrap();
+    installed(r, &ports);
+    ports
+}
+
+/// The totals once `done` holds (or after 2 s): a worker counts a packet
+/// just after sending it, so a receiver can see the packet first.
+fn settled(
+    r: &mut Relay,
+    done: impl Fn(&rtpflux::relay::Totals) -> bool,
+) -> rtpflux::relay::Totals {
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let t = r.totals();
+        if done(&t) || Instant::now() > end {
+            return t;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait until the media worker confirms it installed the call (a barrier
+/// queued after it), instead of hoping a sleep was long enough.
+fn installed(r: &mut Relay, ports: &CallPorts) {
+    assert!(
+        r.applied(&[ports.id], Duration::from_secs(5)),
+        "the worker installed the call"
+    );
 }
 
 #[test]
@@ -113,7 +141,7 @@ fn relays_both_directions_unchanged() {
     let (got, from) = recv(&a).expect("A receives B's packet");
     assert_eq!(got, pkt);
     assert_eq!(from, ports.a);
-    assert_eq!(r.totals().forwarded, 2);
+    assert_eq!(settled(&mut r, |t| t.forwarded == 2).forwarded, 2);
 }
 
 #[test]
@@ -172,7 +200,7 @@ fn strict_source_drops_strangers() {
     a.send_to(&rtp_packet(2), ports.a).unwrap();
     b.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     assert!(recv(&b).is_some());
-    let t = r.totals();
+    let t = settled(&mut r, |t| (t.forwarded, t.dropped) == (1, 1));
     assert_eq!((t.forwarded, t.dropped), (1, 1));
 }
 
@@ -267,7 +295,7 @@ fn srtp_call(
     ka: MasterKey,
     ra: MasterKey,
 ) -> CallPorts {
-    r.create_call(
+    let ports = r.create_call(
         Side {
             srtp: Srtp {
                 inbound: Inbound::Key(ka),
@@ -276,8 +304,10 @@ fn srtp_call(
             ..side(Some(a.local_addr().unwrap()), Learning::Immediate, false)
         },
         side(Some(b.local_addr().unwrap()), Learning::Immediate, false),
-    )
-    .unwrap()
+    );
+    let ports = ports.unwrap();
+    installed(r, &ports);
+    ports
 }
 
 #[test]

@@ -492,8 +492,13 @@ parties they leave are detached: their media is dropped.
 | `flags: bidirectional` | no | With `directional`: copies both ways |
 | `from-tags`, `flags: all` | no | With `directional`: several sources (a list of tags), or every party of the call but the destination |
 
-Media sections are joined in order (with a `warning` when the counts
-differ). The two calls may be on different media workers: each passes
+Media sections are joined by type, in order: the first audio section of
+each, then the second; the first video of each; and so on. A section with
+no partner of its type is left out, and the reply has a `warning`.
+Parties with no media type in common are refused (`unsupported`), and so
+are connected to nothing; sections of the same type that are rejected
+(port 0) connect nothing, with a `warning`. A state saved by an older
+version, which does not know the parties' SDP, is joined in order. The two calls may be on different media workers: each passes
 its party's packets to the other through a preallocated queue, which
 then encrypts them (SRTP, DTLS) for its own party. When their audio
 codecs differ and the relay converts both (G.711, G.722, G.729, Opus,

@@ -2228,6 +2228,17 @@ impl Control {
         }
         self.not_echoing(&a)?;
         self.not_echoing(&b)?;
+        // Checked before anything changes: a refusal leaves both
+        // endpoints' bridges as they were.
+        if let Some(why) = self.unbridgeable(
+            &(a.session.as_bytes().to_vec(), a.id.as_bytes().to_vec()),
+            &(b.session.as_bytes().to_vec(), b.id.as_bytes().to_vec()),
+        ) {
+            return Err(NativeError::new(
+                Code::Unsupported,
+                format!("endpoints {} and {}: {why}", a.id, b.id),
+            ));
+        }
         let entries = vec![
             (b"call-id".to_vec(), bytes(a.session.as_bytes())),
             (b"from-tag".to_vec(), bytes(a.id.as_bytes())),

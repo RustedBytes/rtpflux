@@ -799,3 +799,31 @@ version goes above the rejected one's, across a restart
   client waited behind a claim's two `fsync`s. With a state file, claims
   are now written on the journal's sync thread, before their reply. Test:
   `ha::an_acknowledged_claim_is_on_the_disk`.
+
+## Bugs found by coverage-guided tests (29 Nov 2026)
+
+A coverage run (`cargo llvm-cov`, 81% of lines) pointed at what no test
+reached; tests there found:
+- **`connect` / `bridge.attach` joined sections by position, not type.**
+  An audio endpoint bridged to a video-only one was accepted, its audio
+  sent into the video section. An endpoint offering video then audio got
+  the audio in its video. Sections are now joined by type; no type in
+  common is refused. The refusal happens before anything changes, where
+  before a refused attach had also dropped the bridge the endpoint had.
+  Rejected sections now say they connect nothing. Test:
+  `bridges::sections_are_bridged_by_media_type`.
+- **A crafted WAVE header crashed the decoder.** 32769 channels
+  overflowed symphonia's WAVE reader (a panic with overflow checks on).
+  `play media` can carry the file in the request, and decodes on the
+  control thread. Headers with no channels, or more than 8, are refused;
+  a panic in the decoder now refuses the file instead of ending the
+  thread. Test: `robustness::media_files_never_panic` (a new fuzz target,
+  900 000 cases clean).
+- **A flaky relay test** read counters before the worker had counted the
+  packet it had just sent. It now waits for the counters, and for the
+  worker to install each call.
+
+Checked and found right: operation keys (expiry, quota, conflicts, failed
+outcomes replayed, across a restart; `keys.rs`), `external_id` lifecycle
+(`keys.rs`), video routers' refusals and a router destroyed in use
+(`video.rs`).
