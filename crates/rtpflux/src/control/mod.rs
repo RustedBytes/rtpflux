@@ -46,6 +46,7 @@ mod features;
 mod ice;
 mod inventory;
 mod ivr;
+mod journal;
 mod keys;
 pub mod ledger;
 mod legacy;
@@ -68,6 +69,7 @@ mod sdp_edits;
 mod streams;
 mod subscribe;
 mod tomblog;
+mod tracked;
 pub mod video;
 mod web;
 
@@ -329,7 +331,7 @@ pub struct Control {
     /// Traffic per second, for `statistics`.
     rates: query::Rates,
     interfaces: Vec<Interface>,
-    sessions: HashMap<(Vec<u8>, Vec<u8>), Session>,
+    sessions: tracked::Tracked<(Vec<u8>, Vec<u8>), Session>,
     /// Media subscriptions, by `call-id` and the subscription's tag.
     subscriptions: HashMap<(Vec<u8>, Vec<u8>), subscribe::Subscription>,
     subscription_seq: u64,
@@ -359,7 +361,7 @@ pub struct Control {
     /// Metadata of every recording (`[recording.metadata]`).
     recording_meta: std::collections::BTreeMap<String, String>,
     /// Blocking, recording and announcements per relay call, to be saved.
-    extras: HashMap<CallId, state::SavedExtras>,
+    extras: tracked::Tracked<CallId, state::SavedExtras>,
     /// Questions from the web UI.
     web: Option<web::WebInbox>,
     /// Messages from TCP, HTTP and WebSocket connections.
@@ -372,6 +374,16 @@ pub struct Control {
     /// The dialogs changed since the state file was written, and when it
     /// was.
     state_dirty: bool,
+    /// The state journal (with a state file): changes appended, synced on
+    /// a thread of its own ([`journal`]).
+    journal: Option<journal::Journal>,
+    /// The journal generation found at the restart, and the keyed outcomes
+    /// it held (back into the ledger).
+    journal_last: u64,
+    replayed_ledger: Vec<(String, String, ledger::Entry)>,
+    /// The last native request waits for its journal record to be on the
+    /// disk: the reply to send if that fails.
+    native_release: Option<serde_json::Value>,
     state_written: Instant,
     /// An offer's relay calls end this long after it unless answered
     /// (`sessions.offer_timeout`).
@@ -471,7 +483,7 @@ impl Control {
             started: Instant::now(),
             rates: query::Rates::default(),
             interfaces,
-            sessions: HashMap::new(),
+            sessions: tracked::Tracked::default(),
             subscriptions: HashMap::new(),
             subscription_seq: 0,
             delayed_deletes: crate::lifecycle::Delays::default(),
@@ -491,13 +503,17 @@ impl Control {
             recording_settings: crate::recording::Settings::default(),
             recording_file_name: crate::recording::naming::DEFAULT_FILE_NAME.to_owned(),
             recording_meta: std::collections::BTreeMap::new(),
-            extras: HashMap::new(),
+            extras: tracked::Tracked::default(),
             web: None,
             streams: None,
             native: native::Native::fresh(),
             native_inbox: None,
             media_events,
             state_dirty: false,
+            journal: None,
+            journal_last: 0,
+            replayed_ledger: Vec::new(),
+            native_release: None,
             state_written: Instant::now(),
             offer_timeout: Duration::from_secs(3_600),
             max_sessions: usize::MAX,

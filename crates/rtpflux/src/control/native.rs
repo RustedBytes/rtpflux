@@ -521,7 +521,7 @@ pub struct Origin {
 /// The native API's state, on the control thread.
 #[derive(Debug, Default)]
 pub struct Native {
-    pub(super) endpoints: HashMap<String, Endpoint>,
+    pub(super) endpoints: super::tracked::Tracked<String, Endpoint>,
     pub(super) tombs: HashMap<String, Tomb>,
     pub(super) tomb_order: VecDeque<String>,
     /// (tenant, external id) → the live endpoint's id.
@@ -546,6 +546,8 @@ pub struct Native {
     pub(super) pending_routers: Vec<super::video::RouterPlan>,
     /// Routers rebuilt after the restart.
     pub(super) restored_routers: Vec<u32>,
+    /// Tombstones made since the state journal's last record.
+    pub(super) tombs_new: Vec<crate::state::SavedTomb>,
     /// Mixer recordings going on: their writers' counters and hand-over.
     pub(super) mixrecs: HashMap<String, super::mixrec::Running>,
     /// Mixer recordings restored, to resume at the first pass.
@@ -592,7 +594,7 @@ pub struct Native {
     pub(super) journal_evicted: u64,
     /// Recordings: id → what became of it. Those finished are kept up to
     /// [`super::inventory::MAX_FINISHED_RECORDINGS`], the oldest dropped.
-    pub(super) recordings: HashMap<String, Recording>,
+    pub(super) recordings: super::tracked::Tracked<String, Recording>,
     /// What the last restart could not bring back.
     pub(super) lost: Vec<Json>,
     /// The endpoints the last restart brought back.
@@ -829,19 +831,21 @@ impl Native {
             self.external_tombs.insert(k, ep.id.clone());
         }
         let at_ms = crate::relay::media_events::unix_ms();
-        if let Some(log) = &mut self.tomb_log {
-            let saved = crate::state::SavedTomb {
-                id: ep.id.clone(),
-                tenant: ep.tenant.clone(),
-                generation: ep.generation,
-                reason: reason.to_owned(),
-                at_unix_ms: at_ms,
-                external_id: ep.external_id.clone(),
-            };
-            if let Err(e) = log.append(&saved) {
-                log::warn!("native: endpoint {}: its tombstone not written: {e}", ep.id);
-            }
+        let saved = crate::state::SavedTomb {
+            id: ep.id.clone(),
+            tenant: ep.tenant.clone(),
+            generation: ep.generation,
+            reason: reason.to_owned(),
+            at_unix_ms: at_ms,
+            external_id: ep.external_id.clone(),
+        };
+        if let Some(log) = &mut self.tomb_log
+            && let Err(e) = log.append(&saved)
+        {
+            log::warn!("native: endpoint {}: its tombstone not written: {e}", ep.id);
         }
+        // For the state journal's next record.
+        self.tombs_new.push(saved);
         self.tombs.insert(
             ep.id.clone(),
             Tomb {
@@ -1059,6 +1063,7 @@ impl Control {
     /// Run one native request (`message`: a JSON object) from `origin`;
     /// the reply, as JSON text.
     pub fn native_request(&mut self, message: &[u8], origin: &Origin) -> Vec<u8> {
+        self.native_release = None;
         self.native.expire();
         // After a restart, the mixers (and their recordings) are back
         // before any request sees them.
@@ -1270,6 +1275,11 @@ impl Control {
         };
         let resources = outcome.as_ref().map_or_else(|_| Vec::new(), resource_refs);
         let r = reply(req.operation_id, outcome);
+        // With the state journal: the outcome and the state it made in one
+        // record, the reply sent once it is on the disk (group commit).
+        if self.journal_active() && self.native.ledger.durable() {
+            return self.keyed_journal(req, key, (pending, status), (r, resources));
+        }
         // The resources' state on disk before the outcome is (durable mode).
         if self.native.ledger.durable()
             && status != Status::Failed
@@ -1302,6 +1312,49 @@ impl Control {
             );
         }
         fault("after_outcome");
+        r
+    }
+
+    /// The end of a keyed operation with the state journal: its outcome,
+    /// with the state it changed, appended as one record. The reply waits
+    /// for that record to be synced (a failed sync fails it).
+    fn keyed_journal(
+        &mut self,
+        req: &Request<'_>,
+        key: &str,
+        (pending, status): (super::ledger::Entry, super::ledger::Status),
+        (r, resources): (Json, Vec<String>),
+    ) -> Json {
+        let done = super::ledger::Entry {
+            status,
+            reply: Some(r.clone()),
+            resources: resources.clone(),
+            ..pending
+        };
+        let failed = |why: String| {
+            reply(
+                req.operation_id,
+                Err(NativeError::new(Code::Unavailable, why)
+                    .with_detail(json!({"resources": resources, "reply": r}))),
+            )
+        };
+        if let Err(e) = self.native.ledger.record(req.tenant, key, done.clone()) {
+            log::error!("ledger: {e:?}");
+            return failed(format!(
+                "operation {key} ran but its outcome could not be recorded durably"
+            ));
+        }
+        if let Err(e) = self.journal_append(vec![(req.tenant.to_owned(), key.to_owned(), done)]) {
+            log::error!("state: {e}");
+            return failed(format!(
+                "operation {key} ran but its record could not be written: its outcome is unknown after a restart"
+            ));
+        }
+        fault("after_state");
+        fault("after_outcome");
+        self.native_release = Some(failed(format!(
+            "operation {key} ran but its record could not be synced: its outcome is unknown after a restart"
+        )));
         r
     }
 
@@ -2950,7 +3003,10 @@ impl Control {
                     reply,
                 } => {
                     let r = self.native_request(&body, &origin);
-                    let _ = reply.send(r);
+                    // A durable outcome's reply waits for its record.
+                    if let Some((reply, r)) = self.hold_reply(reply, r) {
+                        let _ = reply.send(r);
+                    }
                 }
                 Message::Closed(c) => self.native_closed(c),
             }
@@ -3103,13 +3159,19 @@ impl Control {
 impl Control {
     /// The endpoints, to be saved with the dialogs.
     pub(super) fn saved_endpoints(&self) -> Vec<crate::state::SavedEndpoint> {
-        let text =
-            |b: &Option<Vec<u8>>| b.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
-        let mut v: Vec<crate::state::SavedEndpoint> = self
-            .native
-            .endpoints
-            .values()
-            .map(|e| crate::state::SavedEndpoint {
+        let mut v: Vec<crate::state::SavedEndpoint> =
+            self.native.endpoints.values().map(saved_endpoint).collect();
+        v.sort_by_key(|e| e.generation);
+        v
+    }
+}
+
+/// An endpoint as the state file keeps it.
+pub(super) fn saved_endpoint(e: &Endpoint) -> crate::state::SavedEndpoint {
+    let text = |b: &Option<Vec<u8>>| b.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
+    {
+        {
+            crate::state::SavedEndpoint {
                 id: e.id.clone(),
                 tenant: e.tenant.clone(),
                 session: e.session.clone(),
@@ -3139,12 +3201,12 @@ impl Control {
                     .as_ref()
                     .and_then(|p| p.sdp.as_ref())
                     .map(|l| l.0.clone()),
-            })
-            .collect();
-        v.sort_by_key(|e| e.generation);
-        v
+            }
+        }
     }
+}
 
+impl Control {
     /// The saved endpoints back, those whose media came back; the others
     /// are gone (a tombstone each).
     /// The counters and tombstones, to be saved.

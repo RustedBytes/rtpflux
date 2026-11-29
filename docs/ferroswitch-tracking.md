@@ -745,3 +745,23 @@ did not advance, `playback.query` missed the end, and nothing went to the
 journal for a later subscriber to replay. Media events are now always
 handled. Test: `recpause::the_outcome_is_kept_without_subscribers`
 (fails without the fix).
+
+## Ferroswitch's requests R1–R5 (29 Nov 2026)
+
+| # | Request | Status | Evidence |
+|---|---|---|---|
+| R1 | Video sections in the relay's own offers | done (6a04ece) | `offers::video_offers_origins_and_local_sdp`: an offer of audio and video (a port each), video both ways across a bridge with its payload types, a hold re-offering both sections (same ports, `sendonly`), limits refused |
+| R2 | The relay's own SDP origin | done (6a04ece) | same test: one session id, versions 1, 2, 3, 4 across a restart; an answer without the offerer's `o=`; a keyed retry at the same version |
+| R3 | Durable throughput | done | the state journal (`docs/configuration.md`, "The state journal"); `tests/durable.rs`: 63 → 2943 keyed operations/s with 10 live endpoints, 17 → 1677 with 1000 (p50 4.7 ms and 8.0 ms); crash tests at each boundary |
+| R4 | `endpoint.query` with the local SDP | done (6a04ece) | same test: the create reply's SDP, then the committed one, absent without the flag |
+| R5 | Typed `external_id`, `replaces_generation` | done (6a04ece) | `typed` test: a typed create found by `lookup` |
+
+R3's crash semantics changed for the better. An operation's state and
+outcome are one record, so a crash leaves it wholly done or not done.
+There is no "pending, outcome unknown" left, except for a worker
+timeout. The crash tests were updated to that.
+
+R3's p99 at 1000 endpoints (about 100 ms) comes from compactions: the
+whole state is encoded on the control thread when the journal is full.
+That happens every few thousand operations; encoding it elsewhere is
+possible if the tail matters.

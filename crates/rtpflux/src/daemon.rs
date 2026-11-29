@@ -690,6 +690,8 @@ impl Daemon {
         metrics_threads.extend(stream_threads);
         let (native_addrs, native_threads) = start_native(&mut control, config, &stop)?;
         metrics_threads.extend(native_threads);
+        // After the ledger: the journal's outcomes go back in it.
+        control.begin_journal();
         for (listener, addr) in listeners.into_iter().zip(&metrics_addrs) {
             log::info!("metrics on http://{addr}/metrics");
             let (stop, sources) = (Arc::clone(&stop), sources.clone());
@@ -709,7 +711,7 @@ impl Daemon {
                             log::error!("ng control: {e}");
                         }
                         // The peers learned since the last change are kept too.
-                        control.save();
+                        control.save_final();
                         // `control` (and with it the relay) is dropped here.
                     });
                 })

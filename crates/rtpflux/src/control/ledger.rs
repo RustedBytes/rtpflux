@@ -95,6 +95,11 @@ pub enum LedgerError {
 /// The ledger.
 #[derive(Debug)]
 pub struct Ledger {
+    /// The state journal makes outcomes durable ([`super::journal`]): the
+    /// file is written without a sync of its own, and pending entries
+    /// stay in memory (an operation whose record did not reach the
+    /// journal left no trace).
+    lazy: bool,
     file: Option<(PathBuf, std::fs::File)>,
     entries: HashMap<(String, String), Entry>,
     order: VecDeque<((String, String), u64)>,
@@ -160,6 +165,7 @@ impl Ledger {
     #[must_use]
     pub fn in_memory(retention_ms: u64, quota: usize) -> Self {
         Ledger {
+            lazy: false,
             file: None,
             entries: HashMap::new(),
             order: VecDeque::new(),
@@ -203,6 +209,33 @@ impl Ledger {
         // Rewritten at once: compact, and the unknowns recorded as such.
         l.rewrite(path)?;
         Ok(l)
+    }
+
+    /// Outcomes are made durable by the state journal from now on.
+    pub fn set_lazy(&mut self) {
+        self.lazy = true;
+    }
+
+    /// An outcome the state journal held (after a restart), recorded
+    /// again here (written, not synced: [`Self::sync`]).
+    pub fn replayed(&mut self, tenant: &str, key: &str, entry: Entry) {
+        let lazy = std::mem::replace(&mut self.lazy, true);
+        if let Err(e) = self.record(tenant, key, entry) {
+            log::warn!("ledger: an outcome from the journal: {e:?}");
+        }
+        self.lazy = lazy;
+    }
+
+    /// What was written, on the disk.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be synced.
+    pub fn sync(&mut self) -> std::io::Result<()> {
+        match &self.file {
+            Some((_, f)) => f.sync_data(),
+            None => Ok(()),
+        }
     }
 
     /// Whether outcomes reach the disk before they are acknowledged.
@@ -264,16 +297,18 @@ impl Ledger {
         {
             return Err(LedgerError::Quota);
         }
-        if let Some((_, f)) = &mut self.file {
+        let volatile = self.lazy && entry.status == Status::Pending;
+        if let Some((_, f)) = self.file.as_mut().filter(|_| !volatile) {
             let line = serde_json::to_string(&Record {
                 tenant: tenant.to_owned(),
                 key: key.to_owned(),
                 entry: entry.clone(),
             })
             .map_err(|e| LedgerError::Storage(std::io::Error::other(e)))?;
+            let lazy = self.lazy;
             f.write_all(line.as_bytes())
                 .and_then(|()| f.write_all(b"\n"))
-                .and_then(|()| f.sync_data())
+                .and_then(|()| if lazy { Ok(()) } else { f.sync_data() })
                 .map_err(LedgerError::Storage)?;
             self.records += 1;
         }

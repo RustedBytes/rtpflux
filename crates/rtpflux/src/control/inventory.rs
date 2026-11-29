@@ -315,6 +315,16 @@ impl Control {
 
     /// What the native API keeps besides its endpoints, for the state.
     pub(super) fn saved_native_extra(&self, saved: &mut crate::state::SavedNative) {
+        self.saved_native_parts(saved, true);
+    }
+
+    /// What the native API keeps besides its endpoints, with or without the
+    /// recordings (the journal writes those one by one).
+    pub(super) fn saved_native_parts(
+        &self,
+        saved: &mut crate::state::SavedNative,
+        recordings: bool,
+    ) {
         let n = &self.native;
         saved.boot_id = Some(n.boot_id.clone());
         saved.owned = n
@@ -335,11 +345,13 @@ impl Control {
             .iter()
             .map(|(id, (t, m))| (*id, t.clone(), m.participants.clone()))
             .collect();
-        saved.recordings = n
-            .recordings
-            .values()
-            .map(|r| self.recording_to_save(r))
-            .collect::<Vec<Recording>>();
+        if recordings {
+            saved.recordings = n
+                .recordings
+                .values()
+                .map(|r| self.recording_to_save(r))
+                .collect::<Vec<Recording>>();
+        }
         saved.mixer_plans = self.mixer_plans();
         saved.router_plans = self.router_plans();
     }

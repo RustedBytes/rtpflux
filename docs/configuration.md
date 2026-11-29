@@ -202,12 +202,41 @@ ledger_quota = 100000                        # operation keys kept per tenant
   `redis_key` is the key (default `rtpflux:state`); give each relay its
   own. See [Operations](operations.md#state-in-redis).
 - `ledger` makes the native API's operation keys durable. It needs
-  `state_file`. A keyed mutation's intent, its state and its outcome each
-  reach the disk before it is acknowledged, so a retry after a crash gets
-  the first outcome or `unknown_outcome`, and never runs twice. It costs
-  two `fsync`s and a state-file write per keyed mutation. A relay that
-  cannot open its ledger does not start. See
+  `state_file`. A keyed mutation's state and its outcome reach the disk,
+  in one journal record, before it is acknowledged. A retry after a crash
+  gets the first outcome or runs it, never twice. A relay that cannot
+  open its ledger does not start. See
   [Operation keys and the ledger](native-api.md#operation-keys-and-the-ledger).
+
+### The state journal
+
+With `state_file`, changes are appended to a journal beside it
+(`<state>.journal.<generation>`) instead of rewriting the whole file:
+- **Records.** Each one holds what changed: the sessions, endpoints and
+  recordings touched, new tombstones, the other state when it changed,
+  and a keyed operation's outcome. It is not the whole state, so its cost
+  does not grow with the number of calls.
+- **Syncs.** They run on a thread of their own, many records at once
+  (group commit). A durable reply waits for its record; nothing else
+  waits for the disk.
+- **Compaction.** When the journal holds more than 4 MiB, and four times
+  the last snapshot, the whole state is written as a new snapshot (the
+  state file), and a new journal file begins. The old one is removed once
+  the snapshot is on the disk. At a start and at a stop the state is
+  written whole too.
+- **Restart.** The snapshot, then the journal files of its generation and
+  after, in order. A record cut short by a crash is skipped.
+
+Measured (`tests/durable.rs`, 16 connections making and destroying
+endpoints with keys, durable, on an i9-9900K):
+
+| Live endpoints | Before the journal | With it |
+|---|---|---|
+| 10 | 63 operations/s, p50 222 ms | 2943 operations/s, p50 4.7 ms |
+| 1000 | 17 operations/s, p50 783 ms | 1677 operations/s, p50 8.0 ms (p99 101 ms: compactions) |
+
+A slow disk no longer stops the control thread either. Before, a request
+could time out (`the relay is busy`) behind a state file sync.
 
 ## `[ha]`: exclusive controller ownership
 

@@ -2,6 +2,7 @@
 //! ([`crate::state`]).
 
 #[allow(clippy::wildcard_imports)]
+use super::journal;
 use super::*;
 
 /// A snapshot read from `what`, if there is one of this version.
@@ -201,12 +202,30 @@ impl Control {
             };
             sessions.push(self.saved_session(&key, &s, live));
         }
+        let mut saved = self.snapshot_parts();
+        saved.sessions = sessions;
+        saved.endpoints = self.saved_endpoints();
+        saved.native = {
+            let mut n = self.saved_native();
+            self.saved_native_extra(&mut n);
+            n
+        };
+        saved
+    }
+
+    /// The state but its sessions, endpoints and native part: what is
+    /// kept about them (subscriptions, connections, copies, labels).
+    fn snapshot_parts(&mut self) -> state::Saved {
         state::Saved {
             version: state::VERSION,
+            journal_gen: self
+                .journal
+                .as_ref()
+                .map_or(0, journal::Journal::generation),
             saved_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            sessions,
+            sessions: Vec::new(),
             subscriptions: self.saved_subscriptions(),
             // Those whose parties are both still there.
             connections: self
@@ -233,12 +252,8 @@ impl Control {
                         .map(move |(tag, label)| [call, tag, label].map(|x| state::hex(x)))
                 })
                 .collect(),
-            endpoints: self.saved_endpoints(),
-            native: {
-                let mut n = self.saved_native();
-                self.saved_native_extra(&mut n);
-                n
-            },
+            endpoints: Vec::new(),
+            native: state::SavedNative::default(),
         }
     }
 
@@ -275,6 +290,20 @@ impl Control {
 
     pub fn save(&mut self) {
         if self.state_file.is_none() && self.state_redis.is_none() {
+            return;
+        }
+        // With the journal: what changed, appended (Redis still gets the
+        // whole state).
+        if self.journal.is_some() {
+            self.journal_flush();
+            if self.state_redis.is_some() {
+                let snapshot = self.snapshot();
+                if let (Ok(bytes), Some(w)) = (snapshot.encode(), &self.state_redis) {
+                    w.put(bytes);
+                }
+            }
+            self.state_dirty = false;
+            self.state_written = Instant::now();
             return;
         }
         if let Err(e) = self.native.tombs_to_disk() {
@@ -322,6 +351,244 @@ impl Control {
     /// the state file and Redis; returns how many were restored. Dialogs
     /// that cannot be restored are logged and skipped.
     pub fn restore(&mut self) -> usize {
+        self.restore_state()
+    }
+
+    /// Once the ledger is open: the keyed outcomes the journal held go
+    /// back in it, and the journal's new generation begins (with a
+    /// snapshot of everything restored). Without a state file, nothing.
+    pub fn begin_journal(&mut self) {
+        for (tenant, key, entry) in std::mem::take(&mut self.replayed_ledger) {
+            self.native.ledger.replayed(&tenant, &key, entry);
+        }
+        self.start_journal();
+    }
+
+    /// The last thing written at a stop: the whole state, its learned peers
+    /// with it, as a new snapshot (and the journal closed).
+    pub fn save_final(&mut self) {
+        if self.journal.is_some() {
+            self.journal_compact(true);
+            if let Some(mut j) = self.journal.take() {
+                j.close();
+            }
+        }
+        self.save();
+    }
+
+    /// After the restart: the journal's new generation begins with the
+    /// whole state, written now.
+    fn start_journal(&mut self) {
+        let Some(path) = self.state_file.clone() else {
+            return;
+        };
+        let generation = self.journal_last + 1;
+        if let Err(e) = self.native.tombs_to_disk() {
+            log::warn!("state: tombstones: {e}");
+        }
+        let mut snap = self.snapshot_with(false);
+        snap.journal_gen = generation;
+        let begun = snap
+            .encode()
+            .and_then(|bytes| journal::Journal::begin(&path, generation, &bytes));
+        match begun {
+            Ok(j) => {
+                self.journal = Some(j);
+                if self.native.ledger.durable() {
+                    self.native.ledger.set_lazy();
+                }
+                self.forget_changes();
+                log::info!("state: journal generation {generation}");
+            }
+            Err(e) => log::error!(
+                "state: the journal of {} cannot begin: {e}; the state is written whole",
+                path.display()
+            ),
+        }
+    }
+
+    /// Whether changes go to the state journal.
+    pub(super) fn journal_active(&self) -> bool {
+        self.journal.is_some()
+    }
+
+    /// Everything is written: no change is pending.
+    fn forget_changes(&mut self) {
+        self.sessions.forget_changes();
+        self.extras.forget_changes();
+        self.native.endpoints.forget_changes();
+        self.native.recordings.forget_changes();
+        self.native.tombs_new.clear();
+    }
+
+    /// The state but its sessions, endpoints, recordings and tombstones
+    /// (each journal record has those that changed), encoded.
+    fn globals(&mut self) -> state::Saved {
+        let mut native = self.saved_native();
+        self.saved_native_parts(&mut native, false);
+        native.tombstones.clear();
+        let mut g = self.snapshot_parts();
+        g.native = native;
+        g
+    }
+
+    /// What changed since the last record, as a record (with `ledger`, the
+    /// keyed outcomes it makes durable).
+    fn journal_record(
+        &mut self,
+        ledger: Vec<(String, String, super::ledger::Entry)>,
+    ) -> journal::Record {
+        let changed = self.sessions.take_changes();
+        let extras = self.extras.take_changes();
+        let endpoints = self.native.endpoints.take_changes();
+        let recordings = self.native.recordings.take_changes();
+        let mut keys: std::collections::BTreeSet<SessionKey> = changed.into_iter().collect();
+        if !extras.is_empty() {
+            // A call's extras are saved with the session it belongs to.
+            for (k, s) in &self.sessions {
+                if s.media
+                    .iter()
+                    .flatten()
+                    .any(|st| extras.contains(&st.ports.id))
+                {
+                    keys.insert(k.clone());
+                }
+            }
+        }
+        let mut sessions = Vec::with_capacity(keys.len());
+        for k in keys {
+            let saved = self
+                .sessions
+                .get(&k)
+                .cloned()
+                .map(|s| self.saved_session(&k, &s, false));
+            sessions.push((state::hex(&k.0), state::hex(&k.1), saved));
+        }
+        let endpoints = endpoints
+            .into_iter()
+            .map(|id| {
+                let e = self
+                    .native
+                    .endpoints
+                    .get(&id)
+                    .map(super::native::saved_endpoint);
+                (id, e)
+            })
+            .collect();
+        let recordings = recordings
+            .into_iter()
+            .map(|id| {
+                let r = self
+                    .native
+                    .recordings
+                    .get(&id)
+                    .map(|r| self.recording_to_save(r));
+                (id, r)
+            })
+            .collect();
+        let globals = self.globals();
+        let changed_globals = match (serde_json::to_vec(&globals), self.journal.as_mut()) {
+            (Ok(bytes), Some(j)) => j.globals_changed(&bytes),
+            _ => true,
+        };
+        journal::Record {
+            seq: 0,
+            sessions,
+            endpoints,
+            recordings,
+            tombs: std::mem::take(&mut self.native.tombs_new),
+            globals: changed_globals.then(|| Box::new(globals)),
+            ledger,
+        }
+    }
+
+    /// Append what changed (with `ledger`); then compact if it is time.
+    ///
+    /// # Errors
+    ///
+    /// When there is no journal, or the record cannot be written.
+    pub(super) fn journal_append(
+        &mut self,
+        ledger: Vec<(String, String, super::ledger::Entry)>,
+    ) -> std::io::Result<()> {
+        if self.journal.is_none() {
+            return Err(std::io::Error::other("no state journal"));
+        }
+        let r = self.journal_record(ledger);
+        if !r.is_empty() {
+            self.stats.state_writes.fetch_add(1, Ordering::Relaxed);
+            let appended = self.journal.as_mut().map(|j| j.append(r));
+            if let Some(Err(e)) = appended {
+                self.stats
+                    .state_write_failures
+                    .fetch_add(1, Ordering::Relaxed);
+                return Err(e);
+            }
+        }
+        if self
+            .journal
+            .as_ref()
+            .is_some_and(journal::Journal::wants_compacting)
+        {
+            self.journal_compact(false);
+        }
+        Ok(())
+    }
+
+    /// What changed, appended (not waited for).
+    fn journal_flush(&mut self) {
+        if let Err(e) = self.journal_append(Vec::new()) {
+            log::warn!("state: the journal: {e}");
+        }
+    }
+
+    /// The whole state as a new snapshot, and a new journal file (the
+    /// ledger and tombstones synced first: the old journal goes).
+    fn journal_compact(&mut self, live: bool) {
+        if let Err(e) = self.native.tombs_to_disk() {
+            log::warn!("state: tombstones: {e}");
+        }
+        if let Err(e) = self.native.ledger.sync() {
+            log::error!("ledger: syncing before a compaction: {e}");
+            return;
+        }
+        let Some(generation) = self.journal.as_ref().map(journal::Journal::generation) else {
+            return;
+        };
+        let mut snap = self.snapshot_with(live);
+        snap.journal_gen = generation + 1;
+        let compacted = snap.encode().and_then(|bytes| match self.journal.as_mut() {
+            Some(j) => j.compact(bytes),
+            None => Ok(()),
+        });
+        match compacted {
+            Ok(()) => self.forget_changes(),
+            Err(e) => log::error!("state: compacting the journal: {e}"),
+        }
+    }
+
+    /// Queue the reply to the last native request until its record is on
+    /// the disk, if it waits for one; else `None` (send it now).
+    pub(super) fn hold_reply(
+        &mut self,
+        reply: std::sync::mpsc::SyncSender<Vec<u8>>,
+        ok: Vec<u8>,
+    ) -> Option<(std::sync::mpsc::SyncSender<Vec<u8>>, Vec<u8>)> {
+        let Some(failed) = self.native_release.take() else {
+            return Some((reply, ok));
+        };
+        let Some(j) = &self.journal else {
+            return Some((reply, ok));
+        };
+        j.release(vec![journal::Release {
+            reply,
+            ok,
+            failed: serde_json::to_vec(&failed).unwrap_or_default(),
+        }]);
+        None
+    }
+
+    fn restore_state(&mut self) -> usize {
         let file = self.state_file.as_ref().and_then(|path| {
             let what = path.display().to_string();
             let read = state::read(path);
@@ -336,7 +603,18 @@ impl Control {
             if unusable {
                 set_aside(path);
             }
-            usable_state(&what, read)
+            let snapshot = usable_state(&what, read);
+            // The journal's records on top (a crash between snapshots).
+            let had = snapshot.is_some();
+            let mut saved = snapshot.unwrap_or_else(|| state::Saved {
+                version: state::VERSION,
+                ..state::Saved::default()
+            });
+            let (ledger, last) = journal::replay(path, &mut saved);
+            let replayed = !ledger.is_empty() || last > saved.journal_gen.saturating_sub(1);
+            self.journal_last = last;
+            self.replayed_ledger = ledger;
+            (had || replayed).then_some(saved)
         });
         let redis = self.state_redis.as_ref().and_then(|w| {
             let t = w.target();

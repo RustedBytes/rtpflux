@@ -1484,6 +1484,7 @@ fn rtpflux_agrees_with_the_reference_model() {
                 let snap = |x: &str| {
                     (x != "-").then(|| rtpflux::state::Saved {
                         version: rtpflux::state::VERSION,
+                        journal_gen: 0,
                         saved_ms: x.parse().unwrap(),
                         sessions: Vec::new(),
                         subscriptions: vec![],

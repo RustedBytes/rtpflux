@@ -1,11 +1,15 @@
 //! Keyed native operations across a crash (SIGKILL) of the relay, at each
-//! boundary of the durable protocol: after the intent is written
-//! (`after_pending`), after the operation ran (`after_apply`), after its
-//! state was written (`after_state`), and after its outcome was recorded,
-//! before the reply (`after_outcome`). After the restart, a retry with the
-//! same key gives the first outcome or says it is unknown, and the client
-//! reconciles by the endpoint's external id: in the end there is exactly
-//! one endpoint, never two.
+//! boundary of the durable protocol. An operation's state and its outcome
+//! are one record of the state journal:
+//! - killed before it is written (`after_pending`: the intent noted in
+//!   memory; `after_apply`: the operation ran), nothing of it is left, and
+//!   a retry with the same key runs it, once;
+//! - killed after it is written (`after_state`, `after_outcome`: before
+//!   the reply), it is replayed at the restart, and a retry gets its
+//!   outcome, nothing run again.
+//!
+//! In the end there is exactly one endpoint, never two, and no outcome is
+//! unknown.
 //!
 //! Needs the `fault-injection` feature (the relay kills itself at the
 //! point `RTPFLUX_FAULT` names): `cargo test -p rtpflux --features
@@ -138,24 +142,16 @@ fn a_crash_at_each_boundary_leaves_one_endpoint_or_an_explicit_unknown() {
             .call("operation.query", json!({"idempotency_key": key}))
             .unwrap();
         let lookup = c.call("endpoint.lookup", json!({"external_id": x}));
-        if point == "after_outcome" {
-            // The outcome was recorded: the first reply, nothing run again.
-            let r = retry.unwrap();
-            assert_eq!(op["status"], "applied", "{point}");
-            assert_eq!(lookup.unwrap()["endpoint_id"], r["endpoint_id"], "{point}");
-        } else {
-            // The outcome was not recorded: unknown, said so, never run again.
-            let e = retry.unwrap_err();
-            assert_eq!(code(&e), "unknown_outcome", "{point}: {e}");
-            assert_eq!(op["status"], "unknown", "{point}");
-            // The state was written: the endpoint is there.
-            if point == "after_state" {
-                assert!(lookup.is_ok(), "{point}: the endpoint is restored");
-            }
-            // Nothing was created yet.
-            if point == "after_pending" {
-                assert_eq!(code(&lookup.unwrap_err()), "not_found", "{point}");
-            }
+        let r = retry.unwrap();
+        assert_eq!(op["status"], "applied", "{point}");
+        assert_eq!(lookup.unwrap()["endpoint_id"], r["endpoint_id"], "{point}");
+        if matches!(point, "after_state" | "after_outcome") {
+            // Its record was written: replayed, the retry is the first
+            // outcome (its endpoint, made before the crash).
+            assert!(
+                r["endpoint_id"].as_str().is_some(),
+                "{point}: the recorded outcome"
+            );
         }
         // Reconciled by the external id: made (with a new key) only if it
         // is not there. Exactly one endpoint has it.

@@ -169,15 +169,23 @@ is not recorded, so a retry runs normally.
 the relay process's lifetime.
 
 **Durable** (`[sessions] ledger`, with a `state_file`):
-1. A keyed mutation is written as `pending`, synced to disk, before it
-   runs.
-2. It runs.
-3. Its resources' state is written, synced, to the state file.
-4. Its outcome is written, synced, to the ledger.
-5. Only then is it acknowledged.
+1. A keyed mutation runs.
+2. What it changed (its endpoints, sessions, recordings, tombstones) and
+   its outcome are appended to the **state journal** as one record.
+3. A sync thread syncs the records written meanwhile together (group
+   commit).
+4. Only then is the reply sent.
 
-After a crash, an operation written as `pending` and never finished is
-`unknown_outcome`: retrying it does not run it again. Instead:
+The control thread never waits for the disk: other requests, reads among
+them, go on meanwhile. The cost of a mutation no longer depends on the
+number of live endpoints: only what it touched is written. See
+[The state journal](configuration.md#the-state-journal).
+
+After a crash, an operation is either wholly on the disk (its record
+written: a retry gets its outcome) or not at all (a retry runs it, once).
+`unknown_outcome` is left only for an operation whose media workers did
+not confirm the change in time (`timeout`), or for one begun before a
+restart of an older version. Then:
 1. Reconcile: `endpoint.lookup` by `external_id`, or `endpoint.list`.
 2. Make what is missing with a new key.
 

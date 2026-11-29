@@ -28,9 +28,13 @@ use std::path::Path;
 /// File format version.
 pub const VERSION: u32 = 1;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Saved {
     pub version: u32,
+    /// The state journal's generation that follows this snapshot (its
+    /// files of this generation and later are replayed on top).
+    #[serde(default)]
+    pub journal_gen: u64,
     /// When it was taken, in Unix milliseconds (0 in files written before
     /// this field existed).
     #[serde(default)]
@@ -1053,6 +1057,7 @@ mod tests {
         let path = dir.join("state.json");
         let saved = Saved {
             version: VERSION,
+            journal_gen: 0,
             saved_ms: 1,
             sessions: Vec::new(),
             subscriptions: Vec::new(),
@@ -1075,6 +1080,7 @@ mod tests {
     fn the_newer_snapshot_is_restored() {
         let at = |ms| Saved {
             version: VERSION,
+            journal_gen: 0,
             saved_ms: ms,
             sessions: Vec::new(),
             subscriptions: Vec::new(),
