@@ -113,7 +113,7 @@ rtpflux supports both variants:
 | 1. Pure parts (rtpflux-core `video`): VP8 keyframes, RTCP feedback (PLI, FIR, NACK) read and PLI built, RTX, the slot rewriter, slot SSRCs | done | unit tests; fuzzed (`robustness::video_never_panics`) |
 | 2. Worker hooks: video taps (RTP of published sections, feedback of subscribers), raw packets out on a leg (`Relay::video_tap`, `Relay::video_out`), a bundle member sending by the shared port's address | done | `worker::video` unit test; end to end |
 | 3. The router thread: tracks, cache, subscriptions, NACK/RTX, PLI, keyframe gating, pause, quiet tracks | done | `video::a_room_forwards_video` |
-| 4. Native API, events, tenant isolation, `[ha]` fencing | done | `video::tenants_are_kept_apart`; `[ha]`: the generic fence, with track and subscription ids mapped to their router (not tested end to end) |
+| 4. Native API, events, tenant isolation, `[ha]` fencing | done | `video::tenants_are_kept_apart`; `ha::video_rooms_are_fenced`: a router made under `[ha]` is its group's, its tracks' and subscriptions' operations need that group, across a restart |
 | 5. SDP: VP8 and its RTX only, slot SSRCs declared (`video: "sfu"`) | done | `video::sdp` unit tests; the answer checked end to end |
 | 6. Recovery after a restart | done | `video::a_room_forwards_video`: the same ids, the same slot SSRC |
 | 7. End-to-end tests and a load run | done | below |
@@ -165,3 +165,16 @@ That is about 40% of one core, against the spec's "≤ 1 core".
   stays at its start bitrate.
 - No RTCP sender reports on the slots.
 - `max_height` is kept but not used until simulcast (phase 2).
+
+### Fixed after phase 1: routers under `[ha]`
+
+Ferroswitch found that a router made with a valid ownership proof was
+fenced at its next operation ("router_id:1 belongs to no group").
+Ownership was recorded, but the periodic pruning of owners of resources
+that are gone knew only endpoints, mixers and streams, so it dropped the
+router's at once. Two related gaps were fixed with it:
+- The state file kept only endpoints' owners, so after a restart a
+  restored mixer or router belonged to no group.
+- Pruning ran before the mixers and routers of a restart were rebuilt.
+
+Test: `ha::video_rooms_are_fenced` (fails with the old pruning).

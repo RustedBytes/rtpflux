@@ -327,10 +327,12 @@ impl Control {
     ) {
         let n = &self.native;
         saved.boot_id = Some(n.boot_id.clone());
+        // Of every kind of resource that is there (mixers and video routers
+        // come back with their ids, so their group with them).
         saved.owned = n
             .owned
             .iter()
-            .filter(|(id, _)| n.endpoints.contains_key(*id))
+            .filter(|(id, _)| self.resource_exists(id))
             .map(|(id, (t, g))| (id.clone(), t.clone(), g.clone()))
             .collect();
         saved.streams = n

@@ -424,3 +424,106 @@ fn mixer_recordings_are_fenced() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A video room's browser offer: audio and a camera (mid 1) and a slot
+/// (mid 2), plain RTP in a BUNDLE.
+fn video_offer(port: u16) -> String {
+    format!(
+        "v=0\r\no=- 7 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
+         a=group:BUNDLE 0 1 2\r\n\
+         m=audio {port} RTP/AVP 0\r\na=mid:0\r\na=rtcp-mux\r\na=rtpmap:0 PCMU/8000\r\na=sendrecv\r\n\
+         m=video {port} RTP/AVP 96\r\na=mid:1\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\na=sendonly\r\n\
+         m=video {port} RTP/AVP 96\r\na=mid:2\r\na=rtcp-mux\r\na=rtpmap:96 VP8/90000\r\na=recvonly\r\n"
+    )
+}
+
+/// A video router made under `[ha]` belongs to the group that made it:
+/// every operation on it, its tracks and its subscriptions needs that
+/// group's current epoch, and works with it, across a restart too.
+#[test]
+#[allow(clippy::too_many_lines)] // One room's life under [ha].
+fn video_rooms_are_fenced() {
+    let dir = temp_dir("video");
+    let (daemon, sock) = relay(&dir, 63_680);
+    let mut a = Client::connect(&sock).unwrap();
+    let lease = now_ms() + 60_000;
+    for group in ["room-1", "other"] {
+        a.call(
+            "ownership.claim",
+            grant("default", group, 1, "ctl-a", lease),
+        )
+        .unwrap();
+    }
+    let room = |v: Value| with(v, "room-1", 1, "ctl-a");
+    let mixer = a.call("mixer.create", room(json!({}))).unwrap()["mixer_id"].clone();
+    let router = a
+        .call("video.router.create", room(json!({"mixer_id": mixer})))
+        .unwrap()["router_id"]
+        .clone();
+    let socks: Vec<UdpSocket> = (0..2)
+        .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let eps: Vec<Value> = socks
+        .iter()
+        .map(|s| {
+            let port = s.local_addr().unwrap().port();
+            a.call(
+                "endpoint.create",
+                room(json!({"remote_sdp": video_offer(port), "video": "sfu"})),
+            )
+            .unwrap()["endpoint_id"]
+                .clone()
+        })
+        .collect();
+    // Without a proof, or with another group's: fenced.
+    let publish = json!({"router_id": router, "endpoint_id": eps[0], "mid": "1"});
+    assert_eq!(code(a.call("video.publish", publish.clone())), "fenced");
+    assert_eq!(
+        code(a.call("video.publish", with(publish.clone(), "other", 1, "ctl-a"))),
+        "fenced"
+    );
+    let track = a.call("video.publish", room(publish)).unwrap()["track_id"].clone();
+    let sub = a
+        .call(
+            "video.subscribe",
+            room(json!({"router_id": router, "endpoint_id": eps[1], "slot_mid": "2"})),
+        )
+        .unwrap()["subscription_id"]
+        .clone();
+    // A track's and a subscription's operations: their router's group.
+    let set = json!({"subscription_id": sub, "track_id": track});
+    assert_eq!(
+        code(a.call("video.set", with(set.clone(), "other", 1, "ctl-a"))),
+        "fenced",
+        "a subscription is its router's"
+    );
+    a.call("video.set", room(set)).unwrap();
+    let pause = json!({"track_id": track, "paused": true});
+    assert_eq!(
+        code(a.call("video.track.set", with(pause.clone(), "other", 1, "ctl-a"))),
+        "fenced",
+        "a track is its router's"
+    );
+    a.call("video.track.set", room(pause)).unwrap();
+    a.call("video.unsubscribe", room(json!({"subscription_id": sub})))
+        .unwrap();
+    a.call("video.unpublish", room(json!({"track_id": track})))
+        .unwrap();
+
+    // A restart: the router comes back with its group.
+    drop(a);
+    daemon.stop();
+    let (daemon, sock) = relay(&dir, 63_680);
+    let mut a = Client::connect(&sock).unwrap();
+    let destroy = json!({"router_id": router});
+    assert_eq!(
+        code(a.call("video.router.destroy", destroy.clone())),
+        "fenced"
+    );
+    a.call("video.router.destroy", room(destroy)).unwrap();
+    a.call("mixer.destroy", room(json!({"mixer_id": mixer})))
+        .unwrap();
+    drop(a);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

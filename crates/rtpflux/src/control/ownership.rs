@@ -462,7 +462,7 @@ impl super::Control {
         ids
     }
 
-    fn resource_exists(&self, id: &str) -> bool {
+    pub(super) fn resource_exists(&self, id: &str) -> bool {
         if let Some(exists) = self.video_resource_exists(id) {
             return exists;
         }
@@ -667,18 +667,25 @@ impl super::Control {
         if self.native.ha.is_none() {
             return;
         }
+        // Not before the mixers and routers of a restart are rebuilt (they
+        // are not there yet, and are about to be).
+        if !self.native.pending_mixers.is_empty() || !self.native.pending_routers.is_empty() {
+            return;
+        }
+        // Every kind of resource (endpoints, mixers, streams, video
+        // routers): an owned one that is gone is forgotten, never one that
+        // is there.
+        let gone: Vec<String> = self
+            .native
+            .owned
+            .keys()
+            .filter(|id| !self.resource_exists(id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.native.owned.remove(&id);
+        }
         let n = &mut self.native;
-        let (endpoints, mixers, streams) = (&n.endpoints, &n.mixers, &n.streams);
-        n.owned.retain(|id, _| {
-            let num = |p: &str| id.strip_prefix(p).and_then(|x| x.parse::<u32>().ok());
-            num("mixer_id:").map_or_else(
-                || {
-                    num("stream_id:")
-                        .map_or_else(|| endpoints.contains_key(id), |s| streams.contains_key(&s))
-                },
-                |m| mixers.contains_key(&m),
-            )
-        });
         let owning: std::collections::HashSet<&(String, String)> = n.owned.values().collect();
         if let Some(ha) = n.ha.as_mut() {
             ha.prune(crate::relay::media_events::unix_ms(), &owning);
