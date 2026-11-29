@@ -765,3 +765,37 @@ R3's p99 at 1000 endpoints (about 100 ms) comes from compactions: the
 whole state is encoded on the control thread when the journal is full.
 That happens every few thousand operations; encoding it elsewhere is
 possible if the tail matters.
+
+## Bugs found by the tests after R3 (29 Nov 2026)
+
+- **The journal lost restored mixers and video routers.** At a start,
+  the journal writes a full snapshot and removes the old files. Mixers
+  and routers are rebuilt just after that, and the snapshot held only
+  running ones. A second crash before the next snapshot lost the room.
+  Snapshots now hold the plans still waiting to be rebuilt. Test:
+  `journal::a_kill_after_compactions_loses_nothing_acknowledged`
+  (thousands of keyed operations, compactions, SIGKILL twice).
+- **A renegotiated video subscriber froze.** See `video-sfu.md`.
+- **An unanswered endpoint said "unknown call or tag".** Recording,
+  bridging or playing to an endpoint the relay offered, before its answer,
+  gave `not_found`, as if the endpoint were gone. It is now `conflict`,
+  "not answered yet". Test: `offers::an_unanswered_offer_says_so`.
+
+Checked and found right: changes without a key (native and ng) survive a
+SIGKILL a second later (`journal::a_kill_keeps_what_was_changed_a_second_before`);
+an aborted re-offer keeps the committed SDP, and the next offer's origin
+version goes above the rejected one's, across a restart
+(`offers::an_aborted_reoffer_keeps_the_sdp_and_moves_the_version_on`).
+- **A slow disk said "the relay is busy" for an operation that ran.**
+  Durable replies wait for the disk. When one took longer than the
+  front's 5 s, the client got `exhausted` ("busy", documented as not
+  run) without its `operation_id`, so the client could not match it. A
+  late reply is now `timeout`, saying the outcome is unknown, with the
+  `operation_id`. `exhausted` is kept for a full request queue, which
+  really runs nothing. Test: `crash::a_slow_disk_times_out_durable_replies_only`
+  (a fault that makes each sync take 6 s; a read meanwhile answers at
+  once).
+- **`[ha]` claims synced on the control thread.** Under disk load, every
+  client waited behind a claim's two `fsync`s. With a state file, claims
+  are now written on the journal's sync thread, before their reply. Test:
+  `ha::an_acknowledged_claim_is_on_the_disk`.

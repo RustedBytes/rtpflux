@@ -527,3 +527,40 @@ fn video_rooms_are_fenced() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A claim is on the disk when it is acknowledged (written on the state
+/// journal's sync thread, not the control thread, but before its reply):
+/// the claims file holds it at once. A renewal and a takeover too.
+#[test]
+fn an_acknowledged_claim_is_on_the_disk() {
+    let dir = temp_dir("claim-disk");
+    let (daemon, sock) = relay(&dir, 64_300);
+    let mut a = Client::connect(&sock).unwrap();
+    let on_disk = || std::fs::read_to_string(dir.join("ownership.json")).unwrap();
+    let lease = now_ms() + 60_000;
+    a.call(
+        "ownership.claim",
+        grant("default", "g-disk", 3, "ctl-a", lease),
+    )
+    .unwrap();
+    let saved = on_disk();
+    assert!(
+        saved.contains("g-disk") && saved.contains("ctl-a"),
+        "{saved}"
+    );
+    a.call(
+        "ownership.claim",
+        grant("default", "g-disk", 4, "ctl-b", lease),
+    )
+    .unwrap();
+    let saved = on_disk();
+    assert!(
+        saved.contains("ctl-b") && !saved.contains("ctl-a"),
+        "{saved}"
+    );
+    // Reads go on while claims are written.
+    a.call("endpoint.list", json!({})).unwrap();
+    drop(a);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

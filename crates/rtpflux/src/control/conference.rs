@@ -148,12 +148,14 @@ impl Control {
     }
 
     /// The plans of the mixers that still exist, their seats' endpoints
-    /// still there (the state saved).
+    /// still there (the state saved). After a restart, those not rebuilt
+    /// yet too: a snapshot taken meanwhile must not lose them.
     pub(super) fn mixer_plans(&self) -> Vec<MixerPlan> {
         let n = &self.native;
         n.mixer_plans
             .values()
             .filter(|p| n.mixers.contains_key(&p.id))
+            .chain(n.pending_mixers.iter())
             .map(|p| MixerPlan {
                 seats: p
                     .seats

@@ -381,6 +381,29 @@ fn accept_loop<S: Stream>(
 /// Read exactly `buf.len()` octets, waking every [`POLL`] to look at
 /// `stop`. `Ok(false)`: the peer closed (before the first octet), or the
 /// relay stops.
+/// The reply to a request the control thread did not answer: busy (not
+/// run, `exhausted`), or late (taken, its outcome unknown: `timeout`).
+fn unanswered(
+    why: crate::control::native::Unanswered,
+    operation_id: Option<serde_json::Value>,
+) -> Vec<u8> {
+    let (code, message) = match why {
+        crate::control::native::Unanswered::Busy => {
+            ("exhausted", "the relay is busy: the request was not run")
+        }
+        crate::control::native::Unanswered::Late => (
+            "timeout",
+            "no reply in time (durable storage is slow?): the operation may have been applied; \
+             check (operation.query with its key, or the resources) before acting again",
+        ),
+    };
+    let mut r = json!({"v": 1, "ok": false, "error": {"code": code, "message": message}});
+    if let Some(id) = operation_id {
+        r["operation_id"] = id;
+    }
+    serde_json::to_vec(&r).unwrap_or_default()
+}
+
 fn read_full<S: Stream>(
     stream: &mut S,
     buf: &mut [u8],
@@ -534,17 +557,17 @@ fn connection<S: Stream>(
             Ok(true) => {}
             _ => break,
         }
-        let reply = gate(tokens, &mut origin, &mut token, &body, &mut failures);
-        let reply = reply
-            .or_else(|| link.ask(body, origin.clone()))
-            .unwrap_or_else(|| {
-                serde_json::to_vec(&json!({
-                    "v": 1,
-                    "ok": false,
-                    "error": {"code": "exhausted", "message": "the relay is busy"},
-                }))
-                .unwrap_or_default()
-            });
+        let reply = if let Some(r) = gate(tokens, &mut origin, &mut token, &body, &mut failures) {
+            r
+        } else {
+            // Its id, for an error made here (the client matches replies
+            // by it).
+            let operation_id = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("operation_id").cloned());
+            link.ask(body, origin.clone())
+                .unwrap_or_else(|why| unanswered(why, operation_id))
+        };
         let framed = {
             let mut f = Vec::with_capacity(reply.len() + 4);
             f.extend_from_slice(&u32::try_from(reply.len()).unwrap_or(u32::MAX).to_be_bytes());

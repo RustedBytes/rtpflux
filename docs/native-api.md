@@ -124,8 +124,8 @@ are:
 | `not_found` | No such endpoint, mixer or stream; or it was destroyed (the message says which, with its generation) |
 | `conflict` | The wrong generation or revision, a renegotiation already pending, an answer to an endpoint already answered, … |
 | `unsupported` | An operation, option, codec or capability the relay does not have |
-| `exhausted` | No free ports, the session or endpoint limit is reached, or the relay is busy |
-| `timeout` | The deadline has passed |
+| `exhausted` | No free ports, the session or endpoint limit is reached, or the relay is busy (its queue of requests is full). Nothing was run |
+| `timeout` | The deadline has passed; or the relay took the request but did not reply within 5 s (a durable reply waits for the disk). The operation may have been applied: check (`operation.query` with its key, or the resources) before acting again |
 | `unauthorized` | Another tenant's resource |
 | `invalid` | A malformed request or SDP |
 | `internal` | Anything else |
@@ -213,7 +213,11 @@ gives).
 - **Generation:** given when the endpoint is created. It is never reused,
   even after a restart.
 - **Revision:** counts the endpoint's committed negotiations, from 1.
-- **State:** `offered` until it is answered, then `ready`.
+- **State:** `offered` until it is answered, then `ready`. An `offered`
+  endpoint has no media yet: `bridge.attach`, `recording.start`,
+  `playback.start` and `endpoint.prepare` on it are refused with
+  `conflict` ("not answered yet"); `recording.stop` says it is not
+  recording.
 - **Before it is bridged:** its media goes nowhere and nothing is sent to
   it. It is parked, but it can play announcements and stream audio.
 
@@ -339,6 +343,12 @@ only when:
   lease.
 
 The relay syncs the claim to disk (`[ha] state`) before acknowledging it.
+With a `state_file`, the write happens on the state journal's sync thread,
+in order: it is on the disk before the claim's reply and before the reply
+to anything sent after it. Meanwhile the control thread goes on (the
+previous owner is fenced at once). If the write fails, the reply is
+`unavailable`; the claim still counts in memory, and the next claim or
+renewal writes it.
 When the epoch rises, the reply says whether the media workers confirmed
 the previous owner's commands applied (`drained`). In any case nothing
 the previous owner sent can land after the new owner's commands: both go

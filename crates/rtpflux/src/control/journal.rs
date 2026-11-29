@@ -89,6 +89,10 @@ enum Job {
     /// The records go to another file from now on (the last one synced
     /// first).
     File(File),
+    /// Write `bytes` to `path` in place of it, synced (another durable
+    /// file, such as `[ha]`'s claims): the replies after it wait for it,
+    /// and a failure fails those of its batch.
+    Write { path: PathBuf, bytes: Vec<u8> },
     /// Write the snapshot `bytes` to `path`; then remove `old` journal
     /// files.
     Snapshot {
@@ -313,6 +317,16 @@ impl Journal {
         }
     }
 
+    /// Write `bytes` to `path` (in place of it, synced) on the sync
+    /// thread, in order: the replies released after this wait for it.
+    pub(super) fn write(&self, path: PathBuf, bytes: Vec<u8>) {
+        if let Err(e) = self.jobs.send(Job::Write { path, bytes })
+            && let Job::Write { path, .. } = e.0
+        {
+            log::error!("{}: the sync thread is gone, not written", path.display());
+        }
+    }
+
     /// Whether the journal is large enough to be compacted.
     pub(super) fn wants_compacting(&self) -> bool {
         self.bytes > COMPACT_MIN.max(COMPACT_FACTOR * self.snapshot)
@@ -388,6 +402,12 @@ fn run(jobs: &Receiver<Job>, mut file: File) {
                     sync(&file, &mut failed);
                     file = next;
                 }
+                Job::Write { path, bytes } => {
+                    if let Err(e) = crate::state::write_bytes(&path, &bytes) {
+                        log::error!("writing {}: {e}", path.display());
+                        failed = true;
+                    }
+                }
                 Job::Snapshot { path, bytes, old } => {
                     sync(&file, &mut failed);
                     match crate::state::write_bytes(&path, &bytes) {
@@ -402,6 +422,11 @@ fn run(jobs: &Receiver<Job>, mut file: File) {
             }
         }
         if !waiting.is_empty() {
+            // Tests: a disk slower than a client waits.
+            #[cfg(feature = "fault-injection")]
+            if std::env::var("RTPFLUX_FAULT").is_ok_and(|v| v == "slow_sync") {
+                std::thread::sleep(std::time::Duration::from_secs(6));
+            }
             sync(&file, &mut failed);
             for r in waiting {
                 let _ = r.reply.send(if failed { r.failed } else { r.ok });

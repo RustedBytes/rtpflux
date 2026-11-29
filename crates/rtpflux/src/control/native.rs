@@ -1036,7 +1036,7 @@ pub fn frame_json(v: &Json) -> Vec<u8> {
 }
 
 /// The reply to `operation_id`: `result`, or the error.
-fn reply(operation_id: Option<&str>, outcome: Result<Json, NativeError>) -> Json {
+pub(super) fn reply(operation_id: Option<&str>, outcome: Result<Json, NativeError>) -> Json {
     let mut r = Map::new();
     r.insert("v".to_owned(), json!(1));
     if let Some(id) = operation_id {
@@ -2192,6 +2192,8 @@ impl Control {
         let a = self.endpoint(req)?;
         let peer_id = req.need("peer_endpoint_id")?;
         let b = self.native.get(peer_id, req.tenant)?.clone();
+        answered(&a)?;
+        answered(&b)?;
         if let Some(g) = req.u64("peer_expected_generation")?
             && g != b.generation
         {
@@ -2378,6 +2380,9 @@ impl Control {
         preset: Option<String>,
     ) -> Result<Json, NativeError> {
         let ep = self.endpoint(req)?;
+        if start {
+            answered(&ep)?;
+        }
         let mut entries = if start { options(req)? } else { Vec::new() };
         entries.push((b"call-id".to_vec(), bytes(ep.session.as_bytes())));
         entries.push((b"from-tag".to_vec(), bytes(ep.id.as_bytes())));
@@ -2444,6 +2449,14 @@ impl Control {
             return self.native_mixrec(req, start);
         }
         let ep = self.endpoint(req)?;
+        if !ep.ready {
+            // Not answered: it has no media to record, so it cannot be
+            // recording either.
+            if start {
+                answered(&ep)?;
+            }
+            return Ok(json!({"recording": false, "recording_id": ep.recording, "warnings": []}));
+        }
         let mut entries = if start { options(req)? } else { Vec::new() };
         entries.push((b"call-id".to_vec(), bytes(ep.session.as_bytes())));
         entries.push((b"from-tag".to_vec(), bytes(ep.id.as_bytes())));
@@ -2923,6 +2936,15 @@ enum Message {
     Closed(u64),
 }
 
+/// Why a request got no reply from the control thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unanswered {
+    /// Not taken: nothing was run.
+    Busy,
+    /// Taken, but not answered in time: its outcome is unknown.
+    Late,
+}
+
 /// Requests waiting for the control thread, at most.
 const QUEUE: usize = 256;
 /// How long a connection waits for a reply.
@@ -2936,10 +2958,15 @@ pub struct NativeLink {
 }
 
 impl NativeLink {
-    /// The reply to the request `body` from `origin`; `None` when the
-    /// control thread is busy or gone.
-    #[must_use]
-    pub fn ask(&self, body: Vec<u8>, origin: Origin) -> Option<Vec<u8>> {
+    /// The reply to the request `body` from `origin`.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered::Busy`]: the control thread's queue is full (or it is
+    /// gone), and the request was not run. [`Unanswered::Late`]: it took
+    /// the request but no reply came in time (a durable reply waits for
+    /// the disk): it may have been applied.
+    pub fn ask(&self, body: Vec<u8>, origin: Origin) -> Result<Vec<u8>, Unanswered> {
         let (reply, answer) = std::sync::mpsc::sync_channel(1);
         self.tx
             .try_send(Message::Request {
@@ -2947,9 +2974,9 @@ impl NativeLink {
                 origin,
                 reply,
             })
-            .ok()?;
+            .map_err(|_| Unanswered::Busy)?;
         let _ = self.wake.write(1);
-        answer.recv_timeout(WAIT).ok()
+        answer.recv_timeout(WAIT).map_err(|_| Unanswered::Late)
     }
 
     /// Connection `connection` closed: its subscriptions end.
@@ -3167,6 +3194,23 @@ impl Control {
 }
 
 /// An endpoint as the state file keeps it.
+/// An endpoint the relay offered has no media until its answer is
+/// applied: what needs its media is refused until then (`conflict`, not
+/// the media layer's "unknown call": the endpoint is there).
+fn answered(ep: &Endpoint) -> Result<(), NativeError> {
+    if ep.ready {
+        Ok(())
+    } else {
+        Err(NativeError::new(
+            Code::Conflict,
+            format!(
+                "endpoint {}: not answered yet (apply its answer first)",
+                ep.id
+            ),
+        ))
+    }
+}
+
 pub(super) fn saved_endpoint(e: &Endpoint) -> crate::state::SavedEndpoint {
     let text = |b: &Option<Vec<u8>>| b.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
     {

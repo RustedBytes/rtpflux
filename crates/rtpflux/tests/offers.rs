@@ -305,3 +305,158 @@ fn video_offers_origins_and_local_sdp() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Between the relay's offer and its answer, the endpoint has no media:
+/// what needs it is refused as a `conflict` that says so (not the media
+/// layer's "unknown call", which reads as if the endpoint were gone);
+/// stopping a recording it cannot have is not an error. Once the answer
+/// is applied, they work.
+#[test]
+fn an_unanswered_offer_says_so() {
+    let dir = temp_dir("unanswered");
+    let (daemon, sock) = relay(&dir, 64_100);
+    let mut api = Client::connect(&sock).unwrap();
+    let a = api
+        .call("endpoint.create", json!({"codecs": ["PCMU"]}))
+        .unwrap();
+    let (id, offer) = (
+        a["endpoint_id"].clone(),
+        a["sdp"].as_str().unwrap().to_owned(),
+    );
+    let peer = socket();
+    let b = api
+        .call(
+            "endpoint.create",
+            json!({"remote_sdp": format!(
+                "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
+                 m=audio {} RTP/AVP 0\r\na=rtpmap:0 PCMU/8000\r\n",
+                peer.local_addr().unwrap().port())}),
+        )
+        .unwrap()["endpoint_id"]
+        .clone();
+    for (op, body) in [
+        ("recording.start", json!({"endpoint_id": id})),
+        (
+            "bridge.attach",
+            json!({"endpoint_id": id, "peer_endpoint_id": b}),
+        ),
+        (
+            "bridge.attach",
+            json!({"endpoint_id": b, "peer_endpoint_id": id}),
+        ),
+        (
+            "playback.start",
+            json!({"endpoint_id": id, "file": "/nonexistent.wav"}),
+        ),
+    ] {
+        let e = api.call(op, body).unwrap_err();
+        assert_eq!(e.code(), Some("conflict"), "{op}: {e:?}");
+        assert!(e.to_string().contains("not answered"), "{op}: {e}");
+    }
+    let stop = api
+        .call("recording.stop", json!({"endpoint_id": id}))
+        .unwrap();
+    assert_eq!(stop["recording"], false);
+
+    // Answered: they work.
+    let answerer = socket();
+    let answer = offer.replace(
+        &format!("m=audio {} ", sections(&offer)[0].1),
+        &format!("m=audio {} ", answerer.local_addr().unwrap().port()),
+    );
+    api.call(
+        "endpoint.apply_answer",
+        json!({"endpoint_id": id, "sdp": answer}),
+    )
+    .unwrap();
+    api.call(
+        "bridge.attach",
+        json!({"endpoint_id": id, "peer_endpoint_id": b}),
+    )
+    .unwrap();
+    drop(api);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A re-offer the peer rejects (`endpoint.abort`): the committed SDP is
+/// still the local one, and the next offer's origin version is above the
+/// rejected one's (the peer saw it: RFC 3264 §8 wants each new offer
+/// higher), across a restart too.
+#[test]
+fn an_aborted_reoffer_keeps_the_sdp_and_moves_the_version_on() {
+    let dir = temp_dir("abort");
+    let (daemon, sock) = relay(&dir, 64_200);
+    let mut api = Client::connect(&sock).unwrap();
+    let a = api
+        .call("endpoint.create", json!({"codecs": ["PCMU"]}))
+        .unwrap();
+    let (id, offer) = (
+        a["endpoint_id"].clone(),
+        a["sdp"].as_str().unwrap().to_owned(),
+    );
+    let peer = socket();
+    let answer = offer.replace(
+        &format!("m=audio {} ", sections(&offer)[0].1),
+        &format!("m=audio {} ", peer.local_addr().unwrap().port()),
+    );
+    api.call(
+        "endpoint.apply_answer",
+        json!({"endpoint_id": id, "sdp": answer}),
+    )
+    .unwrap();
+    let local = |api: &mut Client| {
+        api.call(
+            "endpoint.query",
+            json!({"endpoint_id": id, "include_local_sdp": true}),
+        )
+        .unwrap()["local_sdp"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let committed = local(&mut api);
+    let reoffer = api
+        .call(
+            "endpoint.prepare",
+            json!({"endpoint_id": id, "direction": "sendonly"}),
+        )
+        .unwrap();
+    let rejected = origin(reoffer["sdp"].as_str().unwrap());
+    assert!(rejected.1 > origin(&committed).1);
+    api.call("endpoint.abort", json!({"endpoint_id": id}))
+        .unwrap();
+    assert_eq!(local(&mut api), committed, "the committed SDP");
+
+    let next = api
+        .call(
+            "endpoint.prepare",
+            json!({"endpoint_id": id, "direction": "sendonly"}),
+        )
+        .unwrap();
+    let next = origin(next["sdp"].as_str().unwrap());
+    assert_eq!(next.0, rejected.0, "the same session");
+    assert!(next.1 > rejected.1, "{next:?} after {rejected:?}");
+    api.call("endpoint.abort", json!({"endpoint_id": id}))
+        .unwrap();
+
+    drop(api);
+    daemon.stop();
+    let (daemon, sock) = relay(&dir, 64_200);
+    let mut api = Client::connect(&sock).unwrap();
+    assert_eq!(local(&mut api), committed, "after a restart");
+    let after = api
+        .call(
+            "endpoint.prepare",
+            json!({"endpoint_id": id, "direction": "sendonly"}),
+        )
+        .unwrap();
+    let after = origin(after["sdp"].as_str().unwrap());
+    assert!(
+        after.1 > next.1,
+        "{after:?} after {next:?}, across a restart"
+    );
+    drop(api);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

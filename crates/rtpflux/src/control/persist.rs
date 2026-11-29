@@ -367,6 +367,7 @@ impl Control {
     /// The last thing written at a stop: the whole state, its learned peers
     /// with it, as a new snapshot (and the journal closed).
     pub fn save_final(&mut self) {
+        self.ownership_flush();
         if self.journal.is_some() {
             self.journal_compact(true);
             if let Some(mut j) = self.journal.take() {
@@ -397,6 +398,11 @@ impl Control {
                 if self.native.ledger.durable() {
                     self.native.ledger.set_lazy();
                 }
+                // `[ha]`'s claims are written on the journal's sync
+                // thread too, in order with the replies.
+                if let Some(ha) = self.native.ha.as_mut() {
+                    ha.defer_writes();
+                }
                 self.forget_changes();
                 log::info!("state: journal generation {generation}");
             }
@@ -405,6 +411,30 @@ impl Control {
                 path.display()
             ),
         }
+    }
+
+    /// `[ha]`'s newest claims, if saved since, handed to the journal's
+    /// sync thread (written before any reply released after this).
+    /// Whether there were any.
+    pub(super) fn ownership_flush(&mut self) -> bool {
+        let Some((path, bytes)) = self
+            .native
+            .ha
+            .as_mut()
+            .and_then(super::ownership::Ownership::take_unwritten)
+        else {
+            return false;
+        };
+        match &self.journal {
+            Some(j) => j.write(path, bytes),
+            // (Deferred only with a journal; written here otherwise.)
+            None => {
+                if let Err(e) = state::write_bytes(&path, &bytes) {
+                    log::error!("ownership: writing {}: {e}", path.display());
+                }
+            }
+        }
+        true
     }
 
     /// Whether changes go to the state journal.

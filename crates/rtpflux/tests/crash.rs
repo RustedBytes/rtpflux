@@ -321,3 +321,49 @@ fn a_half_made_bridge_is_compensated() {
     drop(c);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A disk slower than a client waits (`slow_sync`: each sync takes 6 s,
+/// the client waits 5): the durable request's reply is `timeout`, with
+/// its `operation_id`, saying the outcome is unknown (never `exhausted`,
+/// which means not run). Reads meanwhile are answered at once: the
+/// control thread does not wait for the disk. Once synced, a retry with
+/// the same key gets the applied outcome, run once.
+#[test]
+fn a_slow_disk_times_out_durable_replies_only() {
+    let dir = temp_dir("slow");
+    let (_relay, mut api) = start(&dir, 61_700, Some("slow_sync"));
+    let sock = dir.join("api.sock");
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let mut c = Client::connect(&sock).unwrap();
+        let t = Instant::now();
+        c.call("endpoint.list", json!({})).unwrap();
+        t.elapsed()
+    });
+    let req = json!({"v": 1, "op": "endpoint.create", "operation_id": "slow-1",
+                     "codecs": ["PCMU"], "external_id": "slow", "idempotency_key": "k-slow"});
+    let r = api.raw(&req).unwrap();
+    assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(r["error"]["code"], "timeout", "{r}");
+    assert_eq!(r["operation_id"], "slow-1", "{r}");
+    let read = reader.join().unwrap();
+    assert!(read < Duration::from_secs(1), "a read waited {read:?}");
+    // The sync ends; the retry is the outcome, not a second endpoint.
+    std::thread::sleep(Duration::from_secs(2));
+    let again = api
+        .raw(
+            &json!({"v": 1, "op": "endpoint.create", "operation_id": "slow-2",
+                     "codecs": ["PCMU"], "external_id": "slow", "idempotency_key": "k-slow"}),
+        )
+        .unwrap();
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(again["replayed"], true, "{again}");
+    let found = api
+        .call("endpoint.lookup", json!({"external_id": "slow"}))
+        .unwrap();
+    assert_eq!(
+        found["endpoint_id"], again["result"]["endpoint_id"],
+        "one endpoint"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

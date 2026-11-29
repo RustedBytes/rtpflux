@@ -129,6 +129,12 @@ pub struct Ownership {
     floors: BTreeMap<String, u64>,
     /// When it last forgot grants.
     last_prune_ms: u64,
+    /// With the state journal: what is saved is not written here (on the
+    /// control thread) but kept for the journal's sync thread, which
+    /// writes it before any reply that comes after.
+    defer: bool,
+    /// The newest claims not handed to the journal yet.
+    unwritten: Option<Vec<u8>>,
 }
 
 impl std::fmt::Debug for Ownership {
@@ -177,13 +183,26 @@ impl Ownership {
             claims,
             floors: saved.floors,
             last_prune_ms: 0,
+            defer: false,
+            unwritten: None,
         })
     }
 
+    /// From now on, what is saved is kept for the journal to write
+    /// ([`Ownership::take_unwritten`]).
+    pub fn defer_writes(&mut self) {
+        self.defer = true;
+    }
+
+    /// The file and the newest claims to write, if any were saved since.
+    pub fn take_unwritten(&mut self) -> Option<(PathBuf, Vec<u8>)> {
+        self.unwritten.take().map(|b| (self.path.clone(), b))
+    }
+
     /// Write `claims` and `floors` (in place of the current ones) and sync
-    /// them.
+    /// them; or, deferred, keep them for the journal to write.
     fn save(
-        &self,
+        &mut self,
         claims: &HashMap<(String, String), Claim>,
         floors: &BTreeMap<String, u64>,
     ) -> std::io::Result<()> {
@@ -195,6 +214,10 @@ impl Ownership {
             floors: floors.clone(),
         };
         let bytes = serde_json::to_vec_pretty(&saved).map_err(std::io::Error::other)?;
+        if self.defer {
+            self.unwritten = Some(bytes);
+            return Ok(());
+        }
         let tmp = self.path.with_extension("tmp");
         {
             let mut f = std::fs::File::create(&tmp)?;
@@ -310,7 +333,8 @@ impl Ownership {
         };
         let mut all = self.claims.clone();
         all.insert(k.clone(), next.clone());
-        self.save(&all, &self.floors).map_err(|e| {
+        let floors = self.floors.clone();
+        self.save(&all, &floors).map_err(|e| {
             NativeError::new(
                 Code::Unavailable,
                 format!("ownership: not kept on disk: {e}"),
@@ -609,6 +633,17 @@ impl super::Control {
             key_id: String::new(),
         };
         let previous = ha.accept(req.tenant, group, claim, key_id, signature, now)?;
+        // Kept on disk before it is acknowledged: written on the journal's
+        // sync thread, the reply held until then (a failure fails it).
+        if self.ownership_flush() {
+            self.native_release = Some(super::native::reply(
+                req.operation_id,
+                Err(NativeError::new(
+                    Code::Unavailable,
+                    "ownership: the claim could not be kept on disk",
+                )),
+            ));
+        }
         let drained = if previous.is_some_and(|p| p < epoch) {
             let calls: Vec<crate::relay::CallId> = self
                 .native
@@ -690,6 +725,7 @@ impl super::Control {
         if let Some(ha) = n.ha.as_mut() {
             ha.prune(crate::relay::media_events::unix_ms(), &owning);
         }
+        self.ownership_flush();
     }
 }
 

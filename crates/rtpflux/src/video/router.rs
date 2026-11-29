@@ -501,6 +501,22 @@ impl Router {
 
     /// Subscription `s` starts (on a keyframe of what it shows).
     fn subscribe(&mut self, s: Subscribing) {
+        // The same subscription again (its endpoint renegotiated): the slot
+        // goes on under the same SSRC, so its numbering goes on too (new
+        // numbers from the start would look like old packets to the
+        // receiver). Only where it goes and its payload types change.
+        if let Some(old) = self.subs.get_mut(&s.sub).filter(|o| o.ssrc == s.ssrc) {
+            old.out = s.out;
+            old.pt = s.pt;
+            old.rtx = s.rtx;
+            old.rtx_ssrc = s.rtx_ssrc;
+            old.track = s.track;
+            old.paused = s.paused;
+            old.stats.track_id = s.track;
+            self.rewatch();
+            self.restart(s.sub);
+            return;
+        }
         let seed = u64::from(s.ssrc.get()) << 16;
         let sub = Sub {
             out: s.out,

@@ -636,3 +636,95 @@ fn load() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A subscriber renegotiated (a re-INVITE, its slot kept): the slot goes
+/// on under the same SSRC with its sequence numbers continuing, never
+/// starting over (a browser would take the repeated numbers for old
+/// packets). Its endpoint destroyed: its subscription goes, the room goes
+/// on.
+#[test]
+fn a_renegotiated_or_destroyed_subscriber() {
+    let dir = temp_dir("reneg");
+    let (daemon, sock) = relay(&dir, 64_400);
+    let mut ctl = Client::connect(&sock).unwrap();
+    let router = ctl.call("video.router.create", Value::Null).unwrap()["router_id"]
+        .as_u64()
+        .unwrap();
+    let a = browser(&mut ctl, &[("1", "sendonly")]);
+    let b = browser(&mut ctl, &[("1", "sendonly"), ("2", "recvonly")]);
+    let ta = ctl
+        .call(
+            "video.publish",
+            json!({"router_id": router, "endpoint_id": a.id, "mid": "1"}),
+        )
+        .unwrap()["track_id"]
+        .as_u64()
+        .unwrap();
+    let sub = ctl
+        .call(
+            "video.subscribe",
+            json!({"router_id": router, "endpoint_id": b.id, "slot_mid": "2", "track_id": ta}),
+        )
+        .unwrap();
+    let ssrc = sub["ssrc"].as_u64().unwrap();
+    let src = 0x0a0a_0a0a;
+    for k in 0..5u16 {
+        a.sock
+            .send_to(&vp8(k, 3000 * u32::from(k), src, k == 0), a.to)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (before, _) = receive(&b, 300);
+    assert_eq!(before.len(), 5, "{before:?}");
+    let last = before.last().unwrap().1;
+
+    // b's re-INVITE (the same sections), committed.
+    let port = b.sock.local_addr().unwrap().port();
+    let mut reoffer = offer(port, &[("1", "sendonly"), ("2", "recvonly")]);
+    reoffer = reoffer.replace("o=- 7 1 ", "o=- 7 2 ");
+    let prep = ctl
+        .call(
+            "endpoint.prepare",
+            json!({"endpoint_id": b.id, "remote_sdp": reoffer,
+                   "options": {"flags": ["trust-address"], "endpoint-learning": "off"}}),
+        )
+        .unwrap();
+    ctl.call(
+        "endpoint.commit",
+        json!({"endpoint_id": b.id, "revision": prep["pending_revision"]}),
+    )
+    .unwrap();
+    for k in 5..10u16 {
+        a.sock
+            .send_to(&vp8(k, 3000 * u32::from(k), src, k == 5), a.to)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (after, _) = receive(&b, 300);
+    assert!(!after.is_empty(), "video after the re-INVITE");
+    assert!(
+        after.iter().all(|p| u64::from(p.3) == ssrc),
+        "the same SSRC"
+    );
+    let first = after[0].1;
+    assert!(
+        first.wrapping_sub(last) > 0 && first.wrapping_sub(last) < 1000,
+        "the numbers go on: {last} then {first}"
+    );
+
+    // b destroyed: its subscription goes; a still publishes, the router
+    // runs.
+    ctl.call("endpoint.destroy", json!({"endpoint_id": b.id}))
+        .unwrap();
+    a.sock.send_to(&vp8(20, 60_000, src, true), a.to).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let q = ctl
+        .call("video.router.query", json!({"router_id": router}))
+        .unwrap();
+    assert_eq!(q["running"], true);
+    assert_eq!(q["subscriptions"].as_array().unwrap().len(), 0, "{q}");
+    assert_eq!(q["tracks"].as_array().unwrap().len(), 1);
+    drop(ctl);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

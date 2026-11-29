@@ -178,3 +178,13 @@ router's at once. Two related gaps were fixed with it:
 - Pruning ran before the mixers and routers of a restart were rebuilt.
 
 Test: `ha::video_rooms_are_fenced` (fails with the old pruning).
+
+### Fixed: a renegotiated subscriber's numbering
+
+When a subscriber's endpoint was renegotiated (a re-INVITE, the slot
+kept), its subscription was made again from scratch. The slot went on
+under the same SSRC, but its sequence numbers started over, below the
+last ones sent. A browser drops packets that look that old, so the slot
+froze. A subscription made again now keeps its numbering; only where it
+goes and its payload types change. Test:
+`video::a_renegotiated_or_destroyed_subscriber`.

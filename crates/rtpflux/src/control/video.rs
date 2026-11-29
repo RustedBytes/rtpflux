@@ -828,12 +828,14 @@ impl Control {
         Ok(())
     }
 
-    /// The routers' plans, for the state.
+    /// The routers' plans, for the state. After a restart, those not
+    /// rebuilt yet too: a snapshot taken meanwhile must not lose them.
     pub(super) fn router_plans(&self) -> Vec<RouterPlan> {
         self.native
             .routers
             .values()
             .map(|r| r.plan.clone())
+            .chain(self.native.pending_routers.iter().cloned())
             .collect()
     }
 
