@@ -148,8 +148,12 @@ async fn cancellation_at_each_stage() {
     let m = media.clone();
     let queued = tokio::spawn(async move { m.query_endpoint("ep-queued", None).await });
     tokio::time::sleep(Duration::from_millis(50)).await;
+    // `abort` asks; the task (and its request) is gone once its handle
+    // says so. Only then is it cancelled.
     queued.abort();
     first.abort();
+    assert!(queued.await.unwrap_err().is_cancelled());
+    assert!(first.await.unwrap_err().is_cancelled());
     // The late reply to the first; then the next request is answered as
     // its own.
     replies

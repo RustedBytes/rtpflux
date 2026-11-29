@@ -153,6 +153,10 @@ impl MediaClient {
     /// When the relay does not answer, or refuses (a bad token).
     pub async fn connect(config: Config) -> Result<Self, MediaError> {
         let config = Arc::new(config);
+        // Fail early on a relay that is not there or refuses the token.
+        // First, and closed before the connections open: never one of
+        // them, and never racing them.
+        drop(conn::open(&config).await?);
         let pool = (0..config.connections.max(1))
             .map(|_| {
                 let (tx, rx) = mpsc::channel(config.queue_per_connection.max(1));
@@ -169,8 +173,6 @@ impl MediaClient {
                 prefix: prefix(),
             }),
         };
-        // Fail early on a relay that is not there or refuses the token.
-        conn::open(&config).await?;
         client
             .call("hello", Map::new(), Some(config.connect_timeout))
             .await?;
