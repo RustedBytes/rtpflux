@@ -35,7 +35,9 @@ mod slots;
 mod subscribe;
 mod tones;
 mod uring;
+mod video;
 pub use tones::{SILENCE, SINE, ToneMode, Tones};
+pub use video::{VideoIn, VideoTap};
 
 use super::offload::{Dir, OffloadMsg};
 use super::{
@@ -144,6 +146,12 @@ pub(super) enum Command {
         call: CallId,
         slot: Slot,
         end: Option<Box<crate::pcm::stream::WorkerEnd>>,
+    },
+    /// The leg of RTP slot `slot` gets a video router's tap (or, `None`,
+    /// loses it).
+    Video {
+        slot: Slot,
+        tap: Option<Box<VideoTap>>,
     },
     /// The leg of RTP slot `slot` leaves whatever it is joined to: it
     /// sends nowhere, and nothing is sent to it (a bridge taken down).
@@ -379,6 +387,9 @@ pub(super) struct Worker {
     playbacks: Vec<Playback>,
     /// Per leg: its PCM stream, if it has one; the slots that have one.
     pcm_legs: PerSlot<Option<Box<pcm::PcmLeg>>>,
+    /// Video routers' taps, by RTP slot, and how many there are.
+    video_taps: PerSlot<Option<Box<VideoTap>>>,
+    video_slots: usize,
     pcm_slots: Vec<Slot>,
     /// `play DTMF` in progress.
     tone_plays: Vec<tones::TonePlayback>,
@@ -537,6 +548,8 @@ impl Worker {
             recorders: HashMap::new(),
             playbacks: Vec::new(),
             pcm_legs: PerSlot::with(slots, || None),
+            video_taps: PerSlot::with(slots, || None),
+            video_slots: 0,
             pcm_slots: Vec::new(),
             tone_plays: Vec::new(),
             play_streams: PerSlot::filled(slots, None),

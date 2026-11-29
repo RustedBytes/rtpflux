@@ -24,6 +24,7 @@ pub mod srflx;
 pub mod state;
 pub mod subscription;
 pub mod trickle;
+pub mod video;
 pub mod webui;
 
 /// Run `f`, the body of a thread the relay cannot do without (a media

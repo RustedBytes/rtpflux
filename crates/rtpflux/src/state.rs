@@ -87,6 +87,9 @@ pub struct SavedNative {
     /// Mixers' desired topologies (rebuilt after a restart).
     #[serde(default)]
     pub mixer_plans: Vec<crate::control::conference::MixerPlan>,
+    /// Video routers' plans (rebuilt after a restart).
+    #[serde(default)]
+    pub router_plans: Vec<crate::control::video::RouterPlan>,
 }
 
 /// A destroyed endpoint, remembered.
@@ -141,6 +144,9 @@ pub struct SavedEndpoint {
     pub playback: Option<String>,
     #[serde(default)]
     pub topology_revision: u64,
+    /// For a video room (`video: "sfu"`).
+    #[serde(default)]
+    pub video_sfu: bool,
 }
 
 /// A media subscription (`subscribe request`).

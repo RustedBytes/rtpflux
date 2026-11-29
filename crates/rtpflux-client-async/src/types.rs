@@ -243,6 +243,13 @@ pub enum EventKind {
     MixerSpeaker,
     /// A mixer was destroyed (its recording's outcome comes after).
     MixerDestroyed,
+    /// A video router's track was published, removed, paused or resumed.
+    VideoTrackAdded,
+    VideoTrackRemoved,
+    VideoTrackPaused,
+    VideoTrackResumed,
+    /// A video subscription waited too long for a keyframe.
+    VideoKeyframeTimeout,
     /// Events were missed (`missed` in the data, or `reason:
     /// "reconnected"` after the event connection was made again):
     /// reconcile with `endpoint.list`.
@@ -275,6 +282,11 @@ impl EventKind {
             "stream.ended" => EventKind::StreamEnded,
             "mixer.speaker" => EventKind::MixerSpeaker,
             "mixer.destroyed" => EventKind::MixerDestroyed,
+            "video.track.added" => EventKind::VideoTrackAdded,
+            "video.track.removed" => EventKind::VideoTrackRemoved,
+            "video.track.paused" => EventKind::VideoTrackPaused,
+            "video.track.resumed" => EventKind::VideoTrackResumed,
+            "video.keyframe.timeout" => EventKind::VideoKeyframeTimeout,
             "gap" => EventKind::Gap,
             other => EventKind::Other(other.to_owned()),
         }
@@ -295,6 +307,8 @@ pub struct MediaEvent {
     /// The mixer a mixer's own event is about (`mixer.destroyed`, a mixer
     /// recording's outcome).
     pub mixer_id: Option<u64>,
+    /// The video router a router's own event is about.
+    pub router_id: Option<u64>,
     pub session_id: Option<String>,
     pub generation: Option<u64>,
     /// Per endpoint, and across all events: a jump is a gap.
@@ -326,6 +340,7 @@ impl MediaEvent {
             boot_id: s("boot_id"),
             endpoint_id: s("endpoint_id"),
             mixer_id: n("mixer_id"),
+            router_id: n("router_id"),
             session_id: s("session_id"),
             generation: n("generation"),
             seq: n("seq"),

@@ -209,8 +209,9 @@ can show it.
 - **Typed requests.** The ng handlers still read bencode. Native
   operations reach them through requests they encode, which is a cost on
   the control path only.
-- **AEC/AGC, a general media graph, video, a T.38 gateway.** None of
-  these is done.
+- **AEC/AGC, a general media graph, a T.38 gateway.** None of these is
+  done. Video is selective forwarding in conference rooms only (phase 1:
+  VP8, no simulcast; see `docs/video-sfu.md`).
 - **Integration and load.**
   - What exists: a churn test (100 rounds of create, bridge, detach and
     destroy across workers, with retried creates and repeated destroys)

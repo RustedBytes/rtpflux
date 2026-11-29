@@ -22,6 +22,7 @@ mod worker;
 mod xsk;
 
 use crate::config::{Config, Interface, XdpMode};
+pub use calls::VideoOut;
 use nix::sys::eventfd::{EfdFlags, EventFd};
 use offload::{Offload, OffloadMsg};
 pub use offload::{XdpDir, XdpFlow, XdpFlows};
@@ -43,6 +44,7 @@ pub use types::{
     IceCandidate, IceCreds, IceLegState, IcePeer, IceStart, Inbound, InterfaceId, LegStats,
     RelayError, Repack, RtcpStats, Side, Srtp, Stats, Totals, Transcode,
 };
+pub use worker::{VideoIn, VideoTap};
 pub mod codecs;
 pub mod dtmf_security;
 pub mod hold;

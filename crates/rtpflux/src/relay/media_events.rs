@@ -70,6 +70,18 @@ pub enum MediaEventKind {
         what: &'static str,
         reason: String,
     },
+    /// A video router's track went quiet (`paused`) or sends again
+    /// (`resumed`).
+    VideoTrack {
+        track: u32,
+        state: &'static str,
+    },
+    /// A video subscription has waited too long for a keyframe of its
+    /// track.
+    VideoKeyframeTimeout {
+        subscription: u32,
+        track: u32,
+    },
     /// The leg's endpoint is the active speaker of mixer `mixer`.
     ActiveSpeaker {
         mixer: u32,
@@ -110,6 +122,8 @@ pub enum Subject {
     },
     /// A native API recording by its id (a conference mixer's).
     Recording(String),
+    /// A video router.
+    Router(u32),
 }
 
 /// One event: what it concerns, and when (Unix milliseconds).

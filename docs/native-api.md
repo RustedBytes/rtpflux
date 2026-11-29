@@ -212,7 +212,7 @@ gives).
 | Operation | Fields | Result |
 |---|---|---|
 | `hello` | | `versions`, `operations`, `events`, `capabilities` (codecs, transports, PCM streaming and its rates, mixer), `limits` |
-| `endpoint.create` | `remote_sdp` (the remote side's offer, which the relay answers), or `codecs` (the relay offers these: `PCMU`, `PCMA`, `G722`, `G729`, `opus`, `AMR`, `AMR-WB`, `telephone-event`, `CN`); `session_id`, `label`, `lease_ms`, `options`, `external_id`, `replaces_generation` | `endpoint_id`, `session_id`, `generation`, `revision`, `state`, `sdp_type` (`answer` or `offer`), `sdp`, `warnings` |
+| `endpoint.create` | `remote_sdp` (the remote side's offer, which the relay answers), or `codecs` (the relay offers these: `PCMU`, `PCMA`, `G722`, `G729`, `opus`, `AMR`, `AMR-WB`, `telephone-event`, `CN`); `session_id`, `label`, `lease_ms`, `options`, `external_id`, `replaces_generation`, `video` (`sfu`: an endpoint of a [video room](#video-rooms)) | `endpoint_id`, `session_id`, `generation`, `revision`, `state`, `sdp_type` (`answer` or `offer`), `sdp`, `warnings` |
 | `endpoint.apply_answer` | `endpoint_id`, `sdp`, `options` | `revision`, `state` |
 | `endpoint.prepare` | `endpoint_id`; `remote_sdp` (the remote side's re-offer), or `codecs` / `options` (the relay's re-offer), whichever side offered first | `pending_revision`, `sdp_type`, `sdp` |
 | `endpoint.commit` | `endpoint_id`, `revision`; after the relay's re-offer, `sdp` (the answer) | `revision` |
@@ -791,6 +791,102 @@ A request naming both is refused (`invalid`).
 - **Tenancy and `[ha]`**: the mixer must be the requester's
   (`unauthorized`), and under `[ha]` the request must prove the mixer's
   group, as every operation naming a `mixer_id`.
+
+## Video rooms
+
+Browsers in a conference room see each other: the relay forwards their
+VP8 video selectively (an SFU), without transcoding and without mixing.
+Audio stays with the room's mixer. Design and status:
+`docs/video-sfu.md`.
+
+| Operation | Fields | Result |
+|---|---|---|
+| `video.router.create` | `mixer_id` (optional: the room's mixer, one router each) | `router_id`, `max_cameras` (16), `max_screens` (1) |
+| `video.router.destroy` | `router_id` | `destroyed` (its tracks reported removed) |
+| `video.router.query` | `router_id` | `tracks`, `subscriptions`, `running`, `dropped`, `stats` (per track: packets, octets, keyframes, PLIs sent, paused, quiet; per subscription: packets, NACKs, retransmitted, PLIs, dropped, waiting for a keyframe) |
+| `video.publish` | `router_id`, `endpoint_id`, `mid` (the section the browser sends on), `kind` (`camera` or `screen`) | `track_id` (publishing it again gives the same, `already: true`) |
+| `video.unpublish` | `track_id` | `removed`; the slots showing it show nothing |
+| `video.track.set` | `track_id`, `paused` (the moderator) | `paused`, `changed` |
+| `video.subscribe` | `router_id`, `endpoint_id`, `slot_mid` (a section the browser receives on), `track_id` (optional: empty until `video.set`), `paused`, `max_height` | `subscription_id`, `ssrc` (the slot's, as its answer declared) |
+| `video.set` | `subscription_id`, `track_id` (another source; `null`: none), `paused`, `max_height` | `subscription_id`, `track_id`, `paused` |
+| `video.unsubscribe` | `subscription_id` | `removed` |
+
+**Endpoints.** A browser's endpoint for a video room is made with
+`video: "sfu"` from its offer (audio and video sections in one BUNDLE).
+The relay's answer, then and at every renegotiation:
+- keeps each video section to **VP8 and its RTX**, so no transcoding is
+  ever needed;
+- declares, in every section the relay sends on (the browser's
+  `recvonly` or `sendrecv`), the **slot's SSRCs**: `a=ssrc`,
+  `a=ssrc-group:FID` and `a=msid`.
+
+The SSRCs come from the endpoint and the section's `mid`, so they never
+change. A slot can therefore switch sources with `video.set`, without
+new SDP. Both ways of offering slots work: a fixed number in the first
+offer (say 9 cameras and a screen), or sections added by re-INVITE. A
+renegotiated endpoint's tracks and slots carry on with the same ids.
+
+**Forwarding.**
+- A slot's packets go out under its SSRC, with continuous sequence
+  numbers and timestamps across source switches.
+- A new source, and every subscription, starts on a **keyframe**. The
+  relay asks the publisher for one (PLI), at most once per track every
+  300 ms, and asks again after a second without one. After 3 s it
+  reports `video.keyframe.timeout`.
+- A subscriber's **NACK** is answered from the relay's own cache of each
+  track's recent packets (512, about a second at 720p), as RTX when the
+  slot negotiated it. A NACK never reaches the publisher.
+- A subscriber's **PLI or FIR** asks the publisher for a keyframe.
+- Only the publisher's VP8 payload type is forwarded. Its own RTX and
+  padding probes are not.
+
+**Pauses.** A track paused by the moderator (`video.track.set`) is not
+forwarded: `video.track.paused`, then `video.track.resumed`, with
+`reason: "moderator"`. A publisher silent for 2 s (a camera turned off)
+gives the same events with `reason: "quiet"`. A paused subscription
+(`video.set` with `paused`) gets nothing. Either way it starts again on
+a keyframe.
+
+**Events** are the router's own (with `router_id` and, for a room's
+router, `mixer_id`; no `endpoint_id`):
+- `video.track.added`: `track_id`, `endpoint_id`, `mid`, `kind`;
+- `video.track.removed`: `track_id`, `endpoint_id`, `kind`, `reason`
+  (`request`, `endpoint_destroyed`, `section_gone`);
+- `video.track.paused`, `video.track.resumed`: `track_id`,
+  `endpoint_id`, `reason`;
+- `video.keyframe.timeout`: `subscription_id`, `track_id`,
+  `endpoint_id`.
+
+A subscription gets them unless it names only `endpoint_ids` or
+`session_ids`.
+
+**Limits.**
+- A router takes 16 cameras and 1 screen.
+- An endpoint has 10 slots, and a router 500.
+- An endpoint takes part in one router.
+- A session has at most 16 media sections.
+- Queues are bounded: a full one drops and counts, never blocks a media
+  worker.
+
+**Tenancy and `[ha]`.** A router, its tracks and its subscriptions are
+its tenant's. Another tenant's are `unauthorized`, and so are its
+endpoints. A track of one router cannot be shown in another's slot.
+Under `[ha]` a router belongs to the group whose proof created it, and
+every operation on it, its tracks or its subscriptions must prove that
+group.
+
+**A restart.** The routers' plans are saved with the state. After a
+restart, before any request is answered, each comes back with the same
+ids, its tracks and subscriptions started again on their restored
+endpoints. `recovery.report` lists them in `restored_routers`. What
+could not come back is in `lost` (`video_router`, `video_track`,
+`video_subscription`). Browsers keep their SSRCs, so video resumes once
+their ICE and DTLS are back.
+
+**Not in phase 1:** simulcast and layer choice (`max_height` is stored,
+not yet used), bandwidth estimation (TWCC, REMB), H.264, VP9, AV1, and
+video recording. Header extensions are not forwarded, so no MID,
+orientation or transport-wide sequence on the slots.
 
 ## Media composition
 

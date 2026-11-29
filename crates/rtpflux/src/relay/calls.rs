@@ -424,6 +424,72 @@ impl Relay {
         Ok(true)
     }
 
+    /// The RTP slot of leg `x.1` of call `x.0`, and its shard; `None` for
+    /// an unknown or ending call.
+    fn slot_of(&self, x: (CallId, CallLeg)) -> Option<(usize, Slot)> {
+        let c = self.calls.get(&x.0).filter(|c| !c.ending)?;
+        let port = if x.1 == CallLeg::B {
+            c.port_b
+        } else {
+            c.port_a
+        };
+        let first = self.shards[c.shard].first_port;
+        Some((c.shard, Slot::new(u32::from(port.checked_sub(first)?))))
+    }
+
+    /// Give leg `x.1` of call `x.0` a video router's tap (`None`: take it
+    /// away). Returns `false` for an unknown or ending call.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError`] when the worker cannot be told.
+    pub fn video_tap(
+        &mut self,
+        x: (CallId, CallLeg),
+        tap: Option<super::worker::VideoTap>,
+    ) -> Result<bool, RelayError> {
+        self.reap();
+        let Some((shard, slot)) = self.slot_of(x) else {
+            return Ok(false);
+        };
+        let s = &self.shards[shard];
+        s.commands
+            .try_send(Command::Video {
+                slot,
+                tap: tap.map(Box::new),
+            })
+            .map_err(RelayError::from)?;
+        s.wake.write(1)?;
+        Ok(true)
+    }
+
+    /// A way for another thread to send packets out of leg `x.1` of call
+    /// `x.0` (SRTP-protected by its worker); `None` for an unknown or
+    /// ending call. It lasts as long as the call.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError`] when the worker cannot be told.
+    pub fn video_out(&mut self, x: (CallId, CallLeg)) -> Result<Option<VideoOut>, RelayError> {
+        self.reap();
+        let Some((shard, slot)) = self.slot_of(x) else {
+            return Ok(None);
+        };
+        let (tx, rx) = std::sync::mpsc::sync_channel(super::worker::FORWARD_QUEUE);
+        let s = &self.shards[shard];
+        s.commands
+            .try_send(Command::ListenIncoming(Box::new(
+                super::worker::ListenEnd { call: x.0, rx },
+            )))
+            .map_err(RelayError::from)?;
+        s.wake.write(1)?;
+        Ok(Some(VideoOut {
+            slot,
+            tx,
+            wake: std::sync::Arc::clone(&s.wake),
+        }))
+    }
+
     /// Start (`Some`) or stop a PCM stream on leg `x.1` of call `x.0`.
     /// Returns `false` when the call is unknown or ending.
     ///
@@ -667,4 +733,30 @@ const SECOND_END_TRIES: u32 = 100;
 fn latch_of(side: &Side, expected: Option<SocketAddr>) -> Latch {
     let l = Latch::new(expected, side.learning, side.strict_source);
     if side.handover { l.with_handover() } else { l }
+}
+
+/// Packets sent out of one leg by another thread (a video router): queued
+/// for the leg's worker, which protects them (SRTP) and sends them.
+#[derive(Debug)]
+pub struct VideoOut {
+    slot: Slot,
+    tx: std::sync::mpsc::SyncSender<super::worker::Forwarded>,
+    wake: std::sync::Arc<nix::sys::eventfd::EventFd>,
+}
+
+impl VideoOut {
+    /// Queue `packet` (RTP, or RTCP with `rtcp`); `false` when the queue
+    /// is full or the call is gone (the packet is dropped).
+    #[must_use]
+    pub fn send(&self, packet: &[u8], rtcp: bool) -> bool {
+        let slot = if rtcp { self.slot.rtcp() } else { self.slot };
+        self.tx
+            .try_send(super::worker::Forwarded::new(slot, packet))
+            .is_ok()
+    }
+
+    /// Wake the worker for what was queued (once per batch).
+    pub fn wake(&self) {
+        let _ = self.wake.write(1);
+    }
 }

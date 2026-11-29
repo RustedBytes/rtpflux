@@ -48,8 +48,9 @@ pub const MAX_CRYPTOS: usize = 6;
 /// relay checks).
 pub const MAX_FINGERPRINTS: usize = 2;
 
-/// Most media sections handled in one SDP.
-pub const MAX_MEDIA: usize = 8;
+/// Most media sections handled in one SDP: room for a browser in a video
+/// room (audio, a camera, a screen, and 9 + 1 receiving slots) and more.
+pub const MAX_MEDIA: usize = 16;
 
 /// The RTP profile of a media section (the `m=` protocol).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -195,6 +195,46 @@ fn rtp_rtcp_events_and_stun_never_panic() {
     });
 }
 
+/// Video forwarding's parsers: VP8 payload descriptors, RTCP feedback,
+/// the slot rewriter, and the SDP of a video room's answer.
+#[test]
+fn video_never_panics() {
+    const VP8: &[u8] = &[0x90, 0xe0, 0x80, 0x01, 0x05, 0x20, 0x00, 0x9d, 0x01, 0x2a];
+    const FEEDBACK: &[u8] = &[
+        0x80, 201, 0, 1, 0, 0, 0, 9, 0x81, 206, 0, 2, 0, 0, 0, 9, 0, 0, 0, 7, 0x81, 205, 0, 3, 0,
+        0, 0, 9, 0, 0, 0, 7, 0, 100, 0, 10, 0x84, 206, 0, 4, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0, 0, 7, 1,
+        0, 0, 0,
+    ];
+    let seeds: &[&[u8]] = &[VP8, FEEDBACK, RTP];
+    fuzz("vp8", 20_000, inputs(seeds, 32), |b| {
+        let _ = rtpflux_core::video::vp8_frame(b);
+    });
+    fuzz("rtcp feedback", 20_000, inputs(seeds, 160), |b| {
+        rtpflux_core::video::feedback(b, 64, |f| {
+            if let rtpflux_core::video::Feedback::Nack { pid, blp, .. } = f {
+                let _ = rtpflux_core::video::nacked(pid, blp).count();
+            }
+        });
+    });
+    fuzz("slot rewriter", 5_000, inputs(seeds, 64), |b| {
+        let mut r = rtpflux_core::video::Rewriter::new(1, 2);
+        for c in b.chunks(7) {
+            let seq = u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]);
+            let ts = u32::from_be_bytes([*c.get(2).unwrap_or(&0), 0, 0, *c.get(3).unwrap_or(&0)]);
+            if c.get(4).is_some_and(|&x| x & 1 == 1) {
+                r.switch();
+            }
+            let _ = r.rewrite(seq, ts, c.get(5).is_some_and(|&x| x & 1 == 1));
+            let _ = r.source_seq(seq);
+        }
+    });
+    fuzz("video sdp", 5_000, inputs(&[SDP, PLAIN_SDP], 600), |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = rtpflux::video::sdp::answer(&text, "ep-1");
+        let _ = rtpflux::video::sdp::section(&text, "1");
+    });
+}
+
 #[test]
 fn sdp_never_panics() {
     let seeds: &[&[u8]] = &[SDP];

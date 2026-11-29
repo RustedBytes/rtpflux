@@ -224,6 +224,7 @@ impl Control {
             "restored_endpoints": n.restored,
             "restored_mixers": n.restored_mixers,
             "restored_mixer_recordings": n.restored_mixer_recordings,
+            "restored_routers": n.restored_routers,
             "lost": n.lost,
             "unknown_operations": unknown,
             "durable": n.ledger.durable(),
@@ -284,7 +285,7 @@ impl Control {
                 let (_, t) = self.party_on_leg_any(*call)?;
                 String::from_utf8(t).ok()?
             }
-            Subject::Leg(..) | Subject::Recording(_) => return None,
+            Subject::Leg(..) | Subject::Recording(_) | Subject::Router(_) => return None,
         };
         // Its endpoint's, or (destroyed) its last one not finished.
         let id = match self.native.endpoints.get(&tag) {
@@ -340,6 +341,7 @@ impl Control {
             .map(|r| self.recording_to_save(r))
             .collect::<Vec<Recording>>();
         saved.mixer_plans = self.mixer_plans();
+        saved.router_plans = self.router_plans();
     }
 
     /// After a restart: what the previous run had and this one does not
@@ -360,6 +362,7 @@ impl Control {
         // Mixers with a plan are rebuilt (at the first pass); one without
         // (saved by an older version) is lost.
         n.pending_mixers.clone_from(&saved.mixer_plans);
+        n.pending_routers.clone_from(&saved.router_plans);
         for (id, tenant, parts) in &saved.mixers {
             if !saved.mixer_plans.iter().any(|p| p.id == *id) {
                 n.lost.push(json!({"kind": "mixer", "mixer_id": id, "tenant": tenant,

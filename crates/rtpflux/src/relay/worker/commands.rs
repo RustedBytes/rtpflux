@@ -16,6 +16,7 @@ impl Worker {
                 let _ = reply.try_send(());
             }
             Command::Pcm { call, slot, end } => self.pcm(call, slot, end.map(|e| *e)),
+            Command::Video { slot, tap } => self.video_tap(slot, tap),
             Command::Echo { slots, modes } => self.echo(slots, modes),
             Command::SecureDtmf {
                 call,
@@ -65,6 +66,7 @@ impl Worker {
                     | Command::ConnectRemote(_)
                     | Command::Detach { .. }
                     | Command::Pcm { .. }
+                    | Command::Video { .. }
                     | Command::Barrier { .. }
                     | Command::Echo { .. }
                     | Command::SecureDtmf { .. }

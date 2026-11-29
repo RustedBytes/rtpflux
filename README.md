@@ -52,7 +52,10 @@ proxy is set up.
     bots), with barge-in and playout marks;
   - N − 1 conference mixing with active-speaker events, and recording
     of the conference's mix;
-  - echo (an endpoint hears itself), for echo tests.
+  - echo (an endpoint hears itself), for echo tests;
+  - video in conference rooms: selective forwarding of VP8 (an SFU),
+    cameras and a screen, NACK/RTX from the relay's cache, keyframes on
+    every switch.
 
   A Rust client is in `crates/rtpflux-client`. See
   [Media engine](docs/media-engine.md) for its status.

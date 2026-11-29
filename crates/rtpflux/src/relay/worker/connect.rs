@@ -37,7 +37,7 @@ pub struct Forwarded {
 
 impl Forwarded {
     /// `packet` (at most [`FORWARD_MAX`] octets; longer is cut) for `slot`.
-    pub(super) fn new(slot: Slot, packet: &[u8]) -> Self {
+    pub(crate) fn new(slot: Slot, packet: &[u8]) -> Self {
         let len = packet.len().min(FORWARD_MAX);
         let mut f = Forwarded {
             slot,
@@ -390,12 +390,7 @@ impl Worker {
                 };
                 let i = n;
                 let len = usize::from(f.len);
-                let Some(dst) = self
-                    .legs
-                    .get(f.slot)
-                    .and_then(Option::as_ref)
-                    .and_then(|l| l.latch.target())
-                else {
+                let Some(dst) = self.target_of(f.slot) else {
                     self.stats.dropped.fetch_add(1, Ordering::Relaxed);
                     continue;
                 };

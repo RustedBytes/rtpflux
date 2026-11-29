@@ -387,7 +387,12 @@ impl Ownership {
 }
 
 /// The operations that make a resource the request's group then owns.
-const OWNING: [&str; 3] = ["endpoint.create", "mixer.create", "stream.start"];
+const OWNING: [&str; 4] = [
+    "endpoint.create",
+    "mixer.create",
+    "stream.start",
+    "video.router.create",
+];
 
 /// A group name: printable, no `/` (it separates tenant and group on disk).
 fn valid_group(g: &str) -> bool {
@@ -435,21 +440,32 @@ impl super::Control {
         Ok(out)
     }
 
-    /// The resources a request names.
-    fn touched(req: &super::native::Request<'_>) -> Vec<String> {
+    /// The resources a request names (a video track or subscription as
+    /// its router, whose group it belongs to).
+    fn touched(&self, req: &super::native::Request<'_>) -> Vec<String> {
         let mut ids: Vec<String> = ["endpoint_id", "peer_endpoint_id"]
             .iter()
             .filter_map(|k| req.str(k).map(str::to_owned))
             .collect();
-        for k in ["mixer_id", "stream_id"] {
+        for k in [
+            "mixer_id",
+            "stream_id",
+            "router_id",
+            "track_id",
+            "subscription_id",
+        ] {
             if let Some(n) = req.body.get(k).and_then(serde_json::Value::as_u64) {
-                ids.push(format!("{k}:{n}"));
+                let id = format!("{k}:{n}");
+                ids.push(self.video_owner_of(&id).unwrap_or(id));
             }
         }
         ids
     }
 
     fn resource_exists(&self, id: &str) -> bool {
+        if let Some(exists) = self.video_resource_exists(id) {
+            return exists;
+        }
         let num = |p: &str| id.strip_prefix(p).and_then(|n| n.parse::<u32>().ok());
         if let Some(n) = num("mixer_id:") {
             self.native.mixers.contains_key(&n)
@@ -482,7 +498,7 @@ impl super::Control {
         for p in &proofs {
             ha.check(req.tenant, p, now)?;
         }
-        for id in Self::touched(req) {
+        for id in self.touched(req) {
             match self.native.owned.get(&id) {
                 Some((t, g)) if t == req.tenant && proofs.iter().any(|p| &p.group == g) => {}
                 Some(_) => {
@@ -534,6 +550,11 @@ impl super::Control {
                 .get("endpoint_id")
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned),
+            // (Its reply names the room's mixer too, owned already.)
+            "video.router.create" => result
+                .get("router_id")
+                .and_then(serde_json::Value::as_u64)
+                .map(|n| format!("router_id:{n}")),
             _ => super::native::resource_refs(result)
                 .into_iter()
                 .find(|r| r.contains(':')),

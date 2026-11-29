@@ -55,7 +55,7 @@ pub const SUBSCRIBER_QUEUE: usize = 1024;
 const MIN_LEASE_MS: u64 = 1000;
 
 /// The operations of version 1.
-pub const OPERATIONS: [&str; 42] = [
+pub const OPERATIONS: [&str; 51] = [
     "hello",
     "ownership.claim",
     "endpoint.create",
@@ -98,10 +98,19 @@ pub const OPERATIONS: [&str; 42] = [
     "mixer.destroy",
     "events.subscribe",
     "events.unsubscribe",
+    "video.router.create",
+    "video.router.destroy",
+    "video.router.query",
+    "video.publish",
+    "video.unpublish",
+    "video.track.set",
+    "video.subscribe",
+    "video.set",
+    "video.unsubscribe",
 ];
 
 /// The events of version 1.
-pub const EVENTS: [&str; 21] = [
+pub const EVENTS: [&str; 26] = [
     "endpoint.ready",
     "endpoint.failed",
     "endpoint.timeout",
@@ -123,6 +132,11 @@ pub const EVENTS: [&str; 21] = [
     "stream.ended",
     "mixer.speaker",
     "mixer.destroyed",
+    "video.track.added",
+    "video.track.removed",
+    "video.track.paused",
+    "video.track.resumed",
+    "video.keyframe.timeout",
 ];
 
 /// An error's kind, on the wire.
@@ -289,6 +303,9 @@ pub(super) struct Endpoint {
     /// `unconfirmed` while a change of its media's routing was not
     /// confirmed by its workers.
     pub(super) topology_state: Option<&'static str>,
+    /// For a video room (`video: "sfu"`): its answers keep video to VP8
+    /// and declare the slots' SSRCs.
+    pub(super) video_sfu: bool,
 }
 
 /// Where a recording is in its life (in the state file and on the wire
@@ -394,7 +411,9 @@ impl Filter {
             }
             // A mixer's own event: unless the filter names endpoints or
             // sessions only.
-            None if event.get("mixer_id").is_some() => {
+            None if event.get("mixer_id").is_some_and(|m| !m.is_null())
+                || event.get("router_id").is_some() =>
+            {
                 let mixer = event.get("mixer_id").and_then(Json::as_u64);
                 if self.mixers.is_empty() {
                     self.endpoints.is_empty() && self.sessions.is_empty()
@@ -508,6 +527,15 @@ pub struct Native {
     /// Endpoints' IVR state: DTMF policy, sensitive digits, playback
     /// queues.
     pub(super) ivr: HashMap<String, super::ivr::Ivr>,
+    /// Video routers, and the ids given out.
+    pub(super) routers: HashMap<u32, super::video::Room>,
+    pub(super) next_router: u32,
+    pub(super) next_track: u32,
+    pub(super) next_subscription_id: u32,
+    /// Planned routers to rebuild at the first pass (after a restart).
+    pub(super) pending_routers: Vec<super::video::RouterPlan>,
+    /// Routers rebuilt after the restart.
+    pub(super) restored_routers: Vec<u32>,
     /// Mixer recordings going on: their writers' counters and hand-over.
     pub(super) mixrecs: HashMap<String, super::mixrec::Running>,
     /// Mixer recordings restored, to resume at the first pass.
@@ -978,6 +1006,9 @@ impl Control {
         if !self.native.pending_mixers.is_empty() || self.native.mixrec_pending {
             self.rebuild_mixers();
         }
+        if !self.native.pending_routers.is_empty() {
+            self.rebuild_routers();
+        }
         let parsed: Result<Json, _> = serde_json::from_slice(message);
         let Ok(Json::Object(body)) = parsed else {
             return serde_json::to_vec(&reply(
@@ -1262,7 +1293,17 @@ impl Control {
             "tone.start" => self.native_tone(req, true),
             "tone.stop" => self.native_tone(req, false),
             "endpoint.sensitive" => self.native_sensitive(req),
-            "endpoint.commit" => self.native_commit(req),
+            "endpoint.commit" => {
+                let r = self.native_commit(req);
+                // Its video tracks and slots follow what its sections are
+                // now.
+                if r.is_ok()
+                    && let Some(ep) = req.str("endpoint_id")
+                {
+                    self.video_refresh_endpoint(ep);
+                }
+                r
+            }
             "endpoint.abort" => self.native_abort(req),
             "endpoint.destroy" => self.native_destroy(req),
             "endpoint.query" => self.native_query(req),
@@ -1299,6 +1340,7 @@ impl Control {
                 }
                 r
             }
+            op if op.starts_with("video.") => self.native_video(req),
             "events.subscribe" => self.native_subscribe(req, origin),
             "events.unsubscribe" => self.native_unsubscribe(req),
             "" => Err(NativeError::invalid("missing op")),
@@ -1486,6 +1528,7 @@ impl Control {
     }
 
     fn native_create(&mut self, req: &Request<'_>) -> Result<Json, NativeError> {
+        let video_sfu = super::video::sfu_option(req)?;
         self.check_endpoint_quota(req.tenant)?;
         let external_id = self.check_external(req)?;
         let session = match req.str("session_id") {
@@ -1557,6 +1600,7 @@ impl Control {
             topology_revision: 0,
             topology_state: None,
             events_indeterminate: false,
+            video_sfu,
         };
         self.native.endpoints.insert(id.clone(), ep);
         if let Some(x) = external_id {
@@ -1574,6 +1618,7 @@ impl Control {
         if ready {
             self.endpoint_event(&id, "endpoint.ready", req.operation_id, json!({}));
         }
+        let sdp = super::video::sfu_answer(video_sfu && ready, sdp, &id);
         Ok(json!({
             "endpoint_id": id,
             "session_id": session,
@@ -1662,6 +1707,7 @@ impl Control {
             self.ng_run(b"create", entries)?
         };
         let sdp = self.reply_sdp(&r).unwrap_or_default();
+        let sdp = super::video::sfu_answer(ep.video_sfu && remote.is_some(), sdp, &ep.id);
         if let Some(e) = self.native.endpoints.get_mut(&ep.id) {
             e.pending = Some(Pending {
                 revision: pending_revision,
@@ -1801,6 +1847,7 @@ impl Control {
             }
             e != id
         });
+        self.video_forget_endpoint(id);
         let mixers = self.mixers_of(id);
         for (_, m) in self.native.mixers.values_mut() {
             m.remove(id);
@@ -2498,8 +2545,8 @@ impl Control {
                             .to_vec(),
                     )),
                     // A mixer recording's outcome: `recording.query` has it
-                    // from the record.
-                    Subject::Recording(_) => None,
+                    // from the record. A router's: about no endpoint.
+                    Subject::Recording(_) | Subject::Router(_) => None,
                 };
                 if let Some((_, tag)) = party
                     && let Ok(id) = String::from_utf8(tag)
@@ -2553,6 +2600,10 @@ impl Control {
             self.mixrec_outcome(id, &e.kind);
             return;
         }
+        if let Subject::Router(id) = &e.subject {
+            self.video_event(*id, &e.kind);
+            return;
+        }
         if let Some((id, pb, op)) = self.note_playback_end(e) {
             self.endpoint_event(
                 &id,
@@ -2567,6 +2618,10 @@ impl Control {
             return;
         }
         let (ty, data) = match &e.kind {
+            // A router's own: handled above (by its subject).
+            MediaEventKind::VideoTrack { .. } | MediaEventKind::VideoKeyframeTimeout { .. } => {
+                return;
+            }
             MediaEventKind::Dtmf {
                 code,
                 duration_ms,
@@ -2641,7 +2696,7 @@ impl Control {
                     .unwrap_or(from_tag);
                 Some((call_id.as_bytes().to_vec(), tag.as_bytes().to_vec()))
             }
-            Subject::Recording(_) => None,
+            Subject::Recording(_) | Subject::Router(_) => None,
         };
         let Some((call, tag)) = party else {
             return;
@@ -2958,6 +3013,7 @@ impl Control {
                 recording: e.recording.clone(),
                 playback: e.playback.as_ref().map(|p| p.0.clone()),
                 topology_revision: e.topology_revision,
+                video_sfu: e.video_sfu,
             })
             .collect();
         v.sort_by_key(|e| e.generation);
@@ -3031,6 +3087,7 @@ impl Control {
                 topology_revision: e.topology_revision,
                 topology_state: None,
                 events_indeterminate: false,
+                video_sfu: e.video_sfu,
             };
             if let Some(x) = &e.external_id {
                 self.native
@@ -3546,6 +3603,7 @@ pub(super) fn mutates(op: &str) -> bool {
             | "recovery.report"
             | "recording.query"
             | "playback.query"
+            | "video.router.query"
             | "events.subscribe"
             | "events.unsubscribe"
     )
@@ -3560,6 +3618,9 @@ pub(super) fn resource_refs(result: &Json) -> Vec<String> {
         "stream_id",
         "playback_id",
         "recording_id",
+        "router_id",
+        "track_id",
+        "subscription_id",
     ]
     .iter()
     .filter_map(|k| match result.get(k)? {

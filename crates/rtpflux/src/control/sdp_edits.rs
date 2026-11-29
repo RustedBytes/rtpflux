@@ -79,7 +79,10 @@ pub(super) struct SdpEdits<'a> {
 }
 
 /// `a=mid` values `generate-mid` gives sections without one.
-const MIDS: [&[u8]; MAX_MEDIA] = [b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7"];
+const MIDS: [&[u8]; MAX_MEDIA] = [
+    b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9", b"10", b"11", b"12", b"13", b"14",
+    b"15",
+];
 
 impl<'a> SdpEdits<'a> {
     pub(super) fn of(d: &Dict<'a>) -> Self {

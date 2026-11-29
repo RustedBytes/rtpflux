@@ -66,6 +66,7 @@ mod sdp_edits;
 mod streams;
 mod subscribe;
 mod tomblog;
+pub mod video;
 mod web;
 
 pub use streams::NgLink;
@@ -707,6 +708,9 @@ impl Control {
         self.recordings_prune();
         if !self.native.pending_mixers.is_empty() || self.native.mixrec_pending {
             self.rebuild_mixers();
+        }
+        if !self.native.pending_routers.is_empty() {
+            self.rebuild_routers();
         }
         let ended = self.relay.take_ended();
         if ended.is_empty() {
