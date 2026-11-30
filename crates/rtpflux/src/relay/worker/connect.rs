@@ -374,6 +374,7 @@ impl Worker {
     /// Send what other workers passed here, in batches.
     pub(super) fn drain_forwarded(&mut self) {
         let size = self.packet_buffer;
+        let now = self.now_ms();
         let mut k = 0;
         while k < self.incoming.len() {
             let mut items = [(Slot::new(0), None::<SocketAddr>, 0usize, 0usize); MAX_BATCH];
@@ -399,6 +400,8 @@ impl Worker {
                     (send_slot, Some(len)) => {
                         items[n] = (send_slot, Some(dst), i, len);
                         n += 1;
+                        // Media from the other worker reaches it.
+                        self.mark_sent(f.slot, now);
                     }
                     _ => {
                         self.stats.dropped.fetch_add(1, Ordering::Relaxed);

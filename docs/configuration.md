@@ -184,6 +184,12 @@ ledger_quota = 100000                        # operation keys kept per tenant
   hold sends nothing, so it would otherwise end after `timeout`. When the
   call is resumed (`sendrecv` again), `timeout` applies again. It must
   not be shorter than `timeout`.
+- Native API endpoints and parties made by `create` follow the same
+  rules: an endpoint whose side sends nothing for `timeout` ends
+  (`endpoint.timeout`, then `endpoint.destroyed` with reason `timeout`),
+  bridged or not, a video room's too. It is held only when its own SDP
+  says so. Media sent to an endpoint counts as well, so a listener
+  bridged to a talker stays.
 - `final_timeout` ends a call this many seconds after its first offer,
   whatever its media (0, the default: no limit).
 - `strict_source = true` treats every call as if the proxy sent the

@@ -51,6 +51,8 @@ fn start(dir: &Path, base: u16) -> (Relay, Client) {
             state_file = "{}"
             ledger = "{}"
             ledger_retention = 3600
+            # Its endpoints get no media; a slow run must not end them.
+            timeout = 3600
             [recording]
             dir = "{}"
             [runtime]

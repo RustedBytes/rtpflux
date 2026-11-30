@@ -685,7 +685,13 @@ impl Control {
         };
         let tags = [Some(base_tag(&key.1)), s.to_tag.as_deref()];
         let mut held = vec![false; s.media.len()];
-        for tag in tags.into_iter().flatten() {
+        // A created party's hidden offerer is at no address (`0.0.0.0`:
+        // never advertised, not a hold): only the real party's SDP says.
+        for tag in tags
+            .into_iter()
+            .flatten()
+            .filter(|t| !create::is_creator(t))
+        {
             let Some((_, sdp)) = s.sdps.iter().find(|(t, _)| t == tag) else {
                 continue;
             };

@@ -226,6 +226,14 @@ impl Worker {
         }
     }
 
+    /// Media was sent to `slot`'s side: its call is alive too (a listener
+    /// bridged to a talker is in another call, which sends nothing).
+    pub(super) fn mark_sent(&mut self, slot: Slot, now: u64) {
+        if let Some(Some(l)) = self.legs.get_mut(slot) {
+            l.last_active_ms = now;
+        }
+    }
+
     /// Whether the relay changes the media between `leg` and its partner:
     /// it terminates SRTP (SDES or DTLS) on either side, transcodes, or
     /// sorts a BUNDLE group. End-to-end ZRTP cannot work across such a
@@ -425,6 +433,7 @@ impl Worker {
                     if let Some(len) = len {
                         out[n] = (send_slot, Some(dst), i, len);
                         n += 1;
+                        self.mark_sent(out_slot, now);
                     } else {
                         // No room for the SRTP trailer, or not RTP/RTCP.
                         dropped += 1;

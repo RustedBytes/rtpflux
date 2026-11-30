@@ -827,3 +827,37 @@ Checked and found right: operation keys (expiry, quota, conflicts, failed
 outcomes replayed, across a restart; `keys.rs`), `external_id` lifecycle
 (`keys.rs`), video routers' refusals and a router destroyed in use
 (`video.rs`).
+
+## Found by Ferroswitch's soak (30 Nov 2026)
+
+- **The ledger rewrote itself on every append past 50,000 live keys.**
+  After a compaction its line count was the live entries, already over
+  the threshold, so each keyed operation rewrote and synced the whole
+  file. Past about 28 minutes at 30 operations a second, operations took
+  about 0.5 s and clients timed out. It now compacts only when the file
+  also holds twice the live entries: each rewrite is followed by at least
+  as many appends (amortised O(1)), and the file stays within twice what
+  it holds. Test:
+  `ledger::tests::many_live_keys_do_not_rewrite_the_file_on_every_append`
+  (1990 rewrites for 2000 appends before, at most 10 now). Release
+  binary: keyed operations hold their rate from 8,000 to 64,000 live
+  keys.
+- **Memory, measured:** a live ledger key costs about 2.5 KB (its reply is
+  kept as a parsed JSON tree; about 450 bytes on disk), so the default
+  quota of 100,000 keys per tenant is about 250 MB. The event journal
+  (65,536 events) adds about 66 MB, bounded. Keeping replies as text
+  would cut the ledger's share about fourfold; not done yet.
+
+- **Native endpoints never timed out in practice.** A created party's
+  hidden offerer is at `0.0.0.0` ("not advertised"); the hold check took
+  that for RFC 3264 hold, so every native endpoint (and every `create`d
+  party) had `silent_timeout` (an hour by default) instead of `timeout`.
+  A browser gone without a BYE stayed in its room for up to an hour. The
+  hold check now reads only the real party's SDP. And since a bridged
+  endpoint is a call of its own, media sent to an endpoint now marks it
+  active too: a listener bridged to a talker does not time out. Test:
+  `timeouts::one_sided_endpoints_time_out_and_live_ones_stay` (not
+  bridged and a room's end with reason `timeout`; one that sends, a
+  talker and its silent listener stay).
+  Not counted yet: RTCP and STUN consent alone (an endpoint that sends no
+  RTP at all, such as a browser with its microphone track removed).
