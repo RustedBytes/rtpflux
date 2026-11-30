@@ -42,7 +42,8 @@ pub const ATTEMPT_FIELDS: [&str; 7] = [
     "correlation_id",
 ];
 
-/// Records in the file after which it is rewritten (without the expired).
+/// Records in the file after which it is rewritten (without the expired
+/// and the superseded), once they are also twice the live entries.
 const COMPACT_AFTER: usize = 50_000;
 
 /// What became of an operation.
@@ -103,7 +104,12 @@ pub struct Ledger {
     file: Option<(PathBuf, std::fs::File)>,
     entries: HashMap<(String, String), Entry>,
     order: VecDeque<((String, String), u64)>,
+    /// Lines in the file (live entries and superseded ones).
     records: usize,
+    /// Compacted past this many lines ([`COMPACT_AFTER`]; smaller in tests).
+    compact_after: usize,
+    /// Times the file was rewritten.
+    rewrites: u64,
     pub retention_ms: u64,
     pub quota: usize,
     /// Entries per tenant.
@@ -170,6 +176,8 @@ impl Ledger {
             entries: HashMap::new(),
             order: VecDeque::new(),
             records: 0,
+            compact_after: COMPACT_AFTER,
+            rewrites: 0,
             retention_ms,
             quota,
             per_tenant: HashMap::new(),
@@ -313,7 +321,11 @@ impl Ledger {
             self.records += 1;
         }
         self.put(k, entry);
-        if self.records > COMPACT_AFTER
+        // Past the threshold and twice the live entries: a rewrite is
+        // then followed by at least as many appends as it wrote (amortised
+        // O(1) per append, however many keys are live), and the file
+        // stays within twice what it holds.
+        if self.records > self.compact_after.max(self.entries.len().saturating_mul(2))
             && let Some((path, _)) = &self.file
         {
             let path = path.clone();
@@ -363,6 +375,7 @@ impl Ledger {
             .mode(0o600)
             .open(path)?;
         self.records = self.entries.len();
+        self.rewrites += 1;
         self.file = Some((path.to_path_buf(), f));
         Ok(())
     }
@@ -437,6 +450,42 @@ mod tests {
         let l = Ledger::open(&path, 60_000, 10, 70_000).unwrap();
         assert!(l.get("t", "a").is_none());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Found by a soak: past the threshold of live keys, every append
+    /// rewrote (and synced) the whole file. A rewrite must be followed by
+    /// at least as many appends as it wrote (amortised O(1) per append),
+    /// and the file stays within twice the live entries.
+    #[test]
+    fn many_live_keys_do_not_rewrite_the_file_on_every_append() {
+        let dir = std::env::temp_dir().join(format!("rtpflux-ledger-big-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ledger.jsonl");
+        let _ = std::fs::remove_file(&path);
+        let mut l = Ledger::open(&path, 3_600_000, 100_000, 1000).unwrap();
+        // Unsynced appends (as with the state journal): the test is about
+        // rewrites, not syncs.
+        l.set_lazy();
+        l.compact_after = 10;
+        let start = l.rewrites;
+        // 1000 live keys (none expires), then 1000 updates of them.
+        for k in 0..2000u64 {
+            l.record(
+                "t",
+                &format!("k{}", k % 1000),
+                entry(Status::Applied, 1000 + k),
+            )
+            .unwrap();
+        }
+        let rewrites = l.rewrites - start;
+        assert!(rewrites <= 10, "{rewrites} rewrites for 2000 appends");
+        let lines = std::fs::read_to_string(&path).unwrap().lines().count();
+        assert!(lines <= 2 * 1000 + 1, "{lines} lines for 1000 live keys");
+        assert_eq!(l.entries.len(), 1000);
+        // What it holds reads back.
+        drop(l);
+        let l = Ledger::open(&path, 3_600_000, 100_000, 2000).unwrap();
+        assert_eq!(l.entries.len(), 1000);
     }
 
     #[test]
