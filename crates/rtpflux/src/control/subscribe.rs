@@ -315,7 +315,7 @@ impl Control {
         call_id: &[u8],
         req: &Dict<'_>,
     ) -> Result<Vec<(SessionKey, Party, Vec<u8>)>, Error> {
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == call_id).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(call_id).map(|(k, _)| k).collect();
         keys.sort();
         if keys.is_empty() {
             return Err(Error::UnknownCall);

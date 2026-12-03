@@ -66,6 +66,7 @@ mod rec;
 mod reply;
 mod rollback;
 mod sdp_edits;
+mod sessions;
 mod streams;
 mod subscribe;
 mod tomblog;
@@ -331,7 +332,7 @@ pub struct Control {
     /// Traffic per second, for `statistics`.
     rates: query::Rates,
     interfaces: Vec<Interface>,
-    sessions: tracked::Tracked<(Vec<u8>, Vec<u8>), Session>,
+    sessions: sessions::Sessions,
     /// Media subscriptions, by `call-id` and the subscription's tag.
     subscriptions: HashMap<(Vec<u8>, Vec<u8>), subscribe::Subscription>,
     subscription_seq: u64,
@@ -420,6 +421,9 @@ pub struct Control {
     keep_calls: Vec<CallId>,
     /// The parties' labels, per call ([`parties`]).
     labels: parties::Labels,
+    /// What the parties were last pruned against, and when
+    /// ([`parties::PruneMark`]).
+    pruned: Option<(parties::PruneMark, Instant)>,
     /// The relay's ICE agent towards endpoints that use ICE, and its Ta.
     ice_mode: IceMode,
     ice_pacing_ms: u64,
@@ -483,7 +487,7 @@ impl Control {
             started: Instant::now(),
             rates: query::Rates::default(),
             interfaces,
-            sessions: tracked::Tracked::default(),
+            sessions: sessions::Sessions::default(),
             subscriptions: HashMap::new(),
             subscription_seq: 0,
             delayed_deletes: crate::lifecycle::Delays::default(),
@@ -521,6 +525,7 @@ impl Control {
             warnings: Vec::new(),
             connections: tracked::TrackedList::default(),
             labels: tracked::Tracked::default(),
+            pruned: None,
             keep_calls: Vec::new(),
             created_seq: 0,
             generation_seq: 0,
@@ -987,8 +992,7 @@ impl Control {
                 self.mark_dirty();
                 let sections = self
                     .sessions
-                    .iter()
-                    .filter(|((c, _), _)| c.as_slice() == call_id.as_bytes())
+                    .of_call(call_id.as_bytes())
                     .map(|(_, s)| s.media.iter().flatten().count())
                     .sum::<usize>();
                 log::info!(
@@ -1151,7 +1155,7 @@ impl Control {
     /// the audio it receives in a codec the relay converts, if known.
     fn party_legs(&self, call_id: &[u8], tag: &[u8]) -> Option<Vec<Option<PartyLeg>>> {
         // A party in several dialogs: its first.
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == call_id).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(call_id).map(|(k, _)| k).collect();
         keys.sort();
         keys.into_iter().find_map(|k| {
             let s = &self.sessions[k];
@@ -1186,7 +1190,7 @@ impl Control {
     /// `n` sections, from its latest SDP; `None` when that is not known
     /// or does not have `n` sections.
     fn party_kinds(&self, key: &SessionKey, n: usize) -> Option<Vec<Vec<u8>>> {
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == key.0).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(&key.0).map(|(k, _)| k).collect();
         keys.sort();
         let sdp = keys.into_iter().find_map(|k| {
             let s = &self.sessions[k];
@@ -1333,7 +1337,10 @@ impl Control {
             via: d.get_bytes(b"via-branch").map(<[u8]>::to_vec),
             generations: None,
         };
-        let selected = self.sessions.iter().any(|(k, s)| sel.matches(k, s));
+        let selected = self
+            .sessions
+            .of_call(&sel.call_id)
+            .any(|(k, s)| sel.matches(k, s));
         if !selected {
             if list_contains(d, b"flags", b"fatal") {
                 return Err(Error::UnknownCall);
@@ -1353,7 +1360,7 @@ impl Control {
             // The dialogs selected now, not those made again meanwhile.
             let generations = self
                 .sessions
-                .iter()
+                .of_call(&sel.call_id)
                 .filter(|(k, s)| sel.matches(k, s))
                 .map(|(_, s)| s.generation)
                 .collect();
@@ -1399,7 +1406,7 @@ impl Control {
     fn delete_now(&mut self, sel: &Selector) -> Result<(), Error> {
         let keys: Vec<_> = self
             .sessions
-            .iter()
+            .of_call(&sel.call_id)
             .filter(|(k, s)| sel.matches(k, s))
             .map(|(k, _)| k.clone())
             .collect();

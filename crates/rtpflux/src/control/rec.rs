@@ -25,8 +25,8 @@ impl Control {
     fn endpoint_sections(&self, ep: &Endpoint) -> Vec<CallId> {
         let call = ep.session.as_bytes();
         self.sessions
-            .iter()
-            .filter(|(k, s)| k.0 == call && side_of(k, s, ep.id.as_bytes()).is_some())
+            .of_call(call)
+            .filter(|(k, s)| side_of(k, s, ep.id.as_bytes()).is_some())
             .flat_map(|(_, s)| s.media.iter().flatten().map(|st| st.ports.id))
             .collect()
     }

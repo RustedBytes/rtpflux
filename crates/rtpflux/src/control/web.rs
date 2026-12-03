@@ -364,7 +364,7 @@ impl Control {
     fn web_parties(&self, call_id: &str) -> Value {
         let cid = call_id.as_bytes();
         let lossy = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == cid).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(cid).map(|(k, _)| k).collect();
         keys.sort();
         let touches = |k: &SessionKey| k.0 == cid;
         let linked = self

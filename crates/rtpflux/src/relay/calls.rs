@@ -673,6 +673,7 @@ impl Relay {
         };
         let shard = c.shard;
         c.ending = true;
+        self.ending_calls += 1;
         // A full queue does not block the control thread: the delete is
         // kept and sent again until it goes through (never dropped, which
         // would leave the call relaying).
@@ -695,6 +696,9 @@ impl Relay {
     /// a call closed.
     fn forget_call(&mut self, id: CallId) {
         if let Some(c) = self.calls.remove(&id) {
+            if c.ending {
+                self.ending_calls = self.ending_calls.saturating_sub(1);
+            }
             let alloc = &mut self.shards[c.shard].alloc;
             alloc.free(c.port_a);
             alloc.free(c.port_b);

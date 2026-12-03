@@ -529,7 +529,7 @@ impl Control {
         let tag = required(req, "from-tag")?;
         required(req, "sdp")?;
         let creator = [CREATOR, tag].concat();
-        if !self.sessions.keys().any(|k| k.0 == call_id) {
+        if self.sessions.of_call(call_id).next().is_none() {
             return Err(Error::UnknownCall);
         }
         // The relay's offer is the one waiting: the dialog is under the

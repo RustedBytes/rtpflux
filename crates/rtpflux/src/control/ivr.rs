@@ -268,7 +268,7 @@ impl Control {
     /// Where tones to `ep` go (its first media section).
     fn tone_target(&self, ep: &Endpoint) -> Option<Target> {
         let call = ep.session.as_bytes();
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == call).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(call).map(|(k, _)| k).collect();
         keys.sort();
         keys.into_iter().find_map(|k| {
             let s = self.sessions.get(k)?;

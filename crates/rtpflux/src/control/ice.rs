@@ -162,8 +162,8 @@ impl Control {
             } else {
                 let s = self
                     .sessions
-                    .iter()
-                    .find(|(k, s)| k.0 == call_id && s.to_tag.as_deref() == Some(tag))
+                    .of_call(call_id)
+                    .find(|(_, s)| s.to_tag.as_deref() == Some(tag))
                     .map(|(_, s)| s)
                     .ok_or(Error::UnknownCallOrTag)?;
                 (s.media.clone(), false)
