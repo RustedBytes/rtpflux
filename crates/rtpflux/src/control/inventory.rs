@@ -318,23 +318,22 @@ impl Control {
         self.saved_native_parts(saved, true);
     }
 
-    /// What the native API keeps besides its endpoints, with or without the
-    /// recordings (the journal writes those one by one).
-    pub(super) fn saved_native_parts(
-        &self,
-        saved: &mut crate::state::SavedNative,
-        recordings: bool,
-    ) {
+    /// What the native API keeps besides its endpoints; `whole`: with the
+    /// recordings and owned resources (the journal writes those one by
+    /// one).
+    pub(super) fn saved_native_parts(&self, saved: &mut crate::state::SavedNative, whole: bool) {
         let n = &self.native;
         saved.boot_id = Some(n.boot_id.clone());
         // Of every kind of resource that is there (mixers and video routers
         // come back with their ids, so their group with them).
-        saved.owned = n
-            .owned
-            .iter()
-            .filter(|(id, _)| self.resource_exists(id))
-            .map(|(id, (t, g))| (id.clone(), t.clone(), g.clone()))
-            .collect();
+        if whole {
+            saved.owned = n
+                .owned
+                .iter()
+                .filter(|(id, _)| self.resource_exists(id))
+                .map(|(id, (t, g))| (id.clone(), t.clone(), g.clone()))
+                .collect();
+        }
         saved.streams = n
             .streams
             .iter()
@@ -347,7 +346,7 @@ impl Control {
             .iter()
             .map(|(id, (t, m))| (*id, t.clone(), m.participants.clone()))
             .collect();
-        if recordings {
+        if whole {
             saved.recordings = n
                 .recordings
                 .values()

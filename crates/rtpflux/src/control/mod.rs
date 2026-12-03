@@ -404,7 +404,7 @@ pub struct Control {
     /// has been through this relay already.
     loop_attr: Vec<u8>,
     /// `connect`ed parties ((call-id, tag) of each), kept in the state.
-    connections: Vec<(SessionKey, SessionKey)>,
+    connections: tracked::TrackedList<(SessionKey, SessionKey)>,
     /// `connect` with `directional`: copies of a party's media to another
     /// ([`copies`]), kept in the state.
     copies: Vec<copies::Copy>,
@@ -519,8 +519,8 @@ impl Control {
             max_sessions: usize::MAX,
             final_timeout: 0,
             warnings: Vec::new(),
-            connections: Vec::new(),
-            labels: HashMap::new(),
+            connections: tracked::TrackedList::default(),
+            labels: tracked::Tracked::default(),
             keep_calls: Vec::new(),
             created_seq: 0,
             generation_seq: 0,

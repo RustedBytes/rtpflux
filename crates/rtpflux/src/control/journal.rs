@@ -54,13 +54,42 @@ pub(super) struct Record {
     pub(super) recordings: Vec<(String, Option<Recording>)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) tombs: Vec<SavedTomb>,
+    /// The parties' labels of each call (call-id as hex) whose labels
+    /// changed: (tag, label) as hex, or none left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) labels: Vec<(String, Option<CallLabels>)>,
+    /// `connect`ed parties ((call-id, tag) of each, as hex) added (true)
+    /// or gone (false).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) connections: Vec<([(String, String); 2], bool)>,
+    /// Under `[ha]`: owned resources (id → tenant, group), or gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) owned: Vec<(String, Option<(String, String)>)>,
     /// Everything else, when it changed (a state without sessions,
-    /// endpoints, recordings or tombstones).
+    /// endpoints, recordings or tombstones; and, with `per_entry`,
+    /// without labels, connections or owned resources).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) globals: Option<Box<Saved>>,
+    /// Labels, connections and owned resources come one by one (the
+    /// fields above), never in `globals`. Records written before they
+    /// did have them in `globals` instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) per_entry: bool,
+    /// When it was written, in Unix milliseconds (the state's
+    /// [`Saved::saved_ms`] once replayed).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub(super) at_ms: u64,
     /// Keyed operations' outcomes: (tenant, key, entry).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) ledger: Vec<(String, String, Entry)>,
+}
+
+/// A call's labels: (tag, label) as hex.
+pub(super) type CallLabels = Vec<(String, String)>;
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // (serde's signature)
+fn is_zero(x: &u64) -> bool {
+    *x == 0
 }
 
 impl Record {
@@ -69,6 +98,9 @@ impl Record {
             && self.endpoints.is_empty()
             && self.recordings.is_empty()
             && self.tombs.is_empty()
+            && self.labels.is_empty()
+            && self.connections.is_empty()
+            && self.owned.is_empty()
             && self.globals.is_none()
             && self.ledger.is_empty()
     }
@@ -153,6 +185,8 @@ pub(super) fn replay(state: &Path, saved: &mut Saved) -> (Vec<(String, String, E
         .map(|r| (r.id.clone(), r))
         .collect();
     let mut tombs = std::mem::take(&mut saved.native.tombstones);
+    let mut lists = Lists::default();
+    lists.take(saved);
     let mut ledger = Vec::new();
     let mut last = saved.journal_gen;
     for (generation, file) in files(state, saved.journal_gen) {
@@ -191,11 +225,19 @@ pub(super) fn replay(state: &Path, saved: &mut Saved) -> (Vec<(String, String, E
                 tombs.retain(|o| o.id != t.id);
                 tombs.push(t);
             }
-            if let Some(g) = r.globals {
-                let journal_gen = saved.journal_gen;
+            if let Some(mut g) = r.globals {
+                // An older record's globals hold the whole lists.
+                if !r.per_entry {
+                    lists = Lists::default();
+                    lists.take(&mut g);
+                }
+                let (journal_gen, saved_ms) = (saved.journal_gen, saved.saved_ms);
                 *saved = *g;
                 saved.journal_gen = journal_gen;
+                saved.saved_ms = saved.saved_ms.max(saved_ms);
             }
+            lists.apply(r.labels, r.connections, r.owned);
+            saved.saved_ms = saved.saved_ms.max(r.at_ms);
             ledger.extend(r.ledger);
         }
     }
@@ -204,7 +246,74 @@ pub(super) fn replay(state: &Path, saved: &mut Saved) -> (Vec<(String, String, E
     saved.endpoints.sort_by_key(|e| e.generation);
     saved.native.recordings = recordings.into_values().collect();
     saved.native.tombstones = tombs;
+    lists.put(saved);
     (ledger, last)
+}
+
+/// The labels, connections and owned resources being replayed (a
+/// snapshot's, then the records' changes).
+#[derive(Default)]
+struct Lists {
+    labels: BTreeMap<String, CallLabels>,
+    connections: Vec<[(String, String); 2]>,
+    owned: BTreeMap<String, (String, String)>,
+}
+
+impl Lists {
+    /// Those of `saved`, taken out of it.
+    fn take(&mut self, saved: &mut Saved) {
+        for [call, tag, label] in std::mem::take(&mut saved.labels) {
+            self.labels.entry(call).or_default().push((tag, label));
+        }
+        self.connections = std::mem::take(&mut saved.connections);
+        self.owned = std::mem::take(&mut saved.native.owned)
+            .into_iter()
+            .map(|(id, t, g)| (id, (t, g)))
+            .collect();
+    }
+
+    /// A record's changes.
+    #[allow(clippy::type_complexity)]
+    fn apply(
+        &mut self,
+        labels: Vec<(String, Option<CallLabels>)>,
+        connections: Vec<([(String, String); 2], bool)>,
+        owned: Vec<(String, Option<(String, String)>)>,
+    ) {
+        for (call, list) in labels {
+            match list {
+                Some(list) => self.labels.insert(call, list),
+                None => self.labels.remove(&call),
+            };
+        }
+        for (pair, present) in connections {
+            self.connections.retain(|c| *c != pair);
+            if present {
+                self.connections.push(pair);
+            }
+        }
+        for (id, o) in owned {
+            match o {
+                Some(o) => self.owned.insert(id, o),
+                None => self.owned.remove(&id),
+            };
+        }
+    }
+
+    /// Back into `saved`.
+    fn put(self, saved: &mut Saved) {
+        saved.labels = self
+            .labels
+            .into_iter()
+            .flat_map(|(call, list)| list.into_iter().map(move |(t, l)| [call.clone(), t, l]))
+            .collect();
+        saved.connections = self.connections;
+        saved.native.owned = self
+            .owned
+            .into_iter()
+            .map(|(id, (t, g))| (id, t, g))
+            .collect();
+    }
 }
 
 /// The journal: its current file and its sync thread.
@@ -519,6 +628,86 @@ mod tests {
         assert_eq!(last, 2);
         let ids: Vec<&str> = saved.endpoints.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["b", "c"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    fn party(call: &str, tag: &str) -> (String, String) {
+        (call.to_owned(), tag.to_owned())
+    }
+
+    /// Labels, connections and owned resources one by one on top of the
+    /// snapshot's, and an older record's whole lists in its globals.
+    #[test]
+    fn per_entry_lists_and_older_globals() {
+        let d = dir("entries");
+        let state = d.join("state.json");
+        let mut snap = Saved {
+            journal_gen: 1,
+            saved_ms: 5,
+            ..Saved::default()
+        };
+        snap.labels.push(["c1".into(), "a".into(), "x".into()]);
+        snap.connections.push([party("c1", "a"), party("c1", "b")]);
+        snap.native
+            .owned
+            .push(("e1".into(), "t".into(), "g".into()));
+        let mut j = Journal::begin(&state, 1, &snap.encode().unwrap()).unwrap();
+        // Small globals with the record: they leave the lists alone.
+        let small = Saved {
+            version: 1,
+            ..Saved::default()
+        };
+        j.append(Record {
+            labels: vec![
+                ("c2".into(), Some(vec![("b".into(), "y".into())])),
+                ("c1".into(), None),
+            ],
+            connections: vec![
+                ([party("c1", "a"), party("c1", "b")], false),
+                ([party("c2", "a"), party("c2", "b")], true),
+            ],
+            owned: vec![
+                ("e1".into(), None),
+                ("e2".into(), Some(("t".into(), "g2".into()))),
+            ],
+            globals: Some(Box::new(small)),
+            per_entry: true,
+            at_ms: 9,
+            ..Record::default()
+        })
+        .unwrap();
+        j.close();
+        let mut saved = crate::state::read(&state).unwrap().unwrap();
+        replay(&state, &mut saved);
+        assert_eq!(saved.labels, [["c2", "b", "y"].map(String::from)]);
+        assert_eq!(saved.connections, [[party("c2", "a"), party("c2", "b")]]);
+        assert_eq!(
+            saved.native.owned,
+            [("e2".to_owned(), "t".to_owned(), "g2".to_owned())]
+        );
+        assert_eq!(saved.saved_ms, 9, "the last record's time");
+
+        // A record written before: its globals hold the whole lists.
+        let mut snap2 = snap.clone();
+        snap2.journal_gen = 2;
+        let mut j = Journal::begin(&state, 2, &snap2.encode().unwrap()).unwrap();
+        let mut whole = Saved {
+            version: 1,
+            saved_ms: 7,
+            ..Saved::default()
+        };
+        whole.labels.push(["c3".into(), "a".into(), "z".into()]);
+        j.append(Record {
+            globals: Some(Box::new(whole)),
+            ..Record::default()
+        })
+        .unwrap();
+        j.close();
+        let mut saved = crate::state::read(&state).unwrap().unwrap();
+        replay(&state, &mut saved);
+        assert_eq!(saved.labels, [["c3", "a", "z"].map(String::from)]);
+        assert!(saved.connections.is_empty() && saved.native.owned.is_empty());
+        assert_eq!(saved.saved_ms, 7);
         std::fs::remove_dir_all(&d).unwrap();
     }
 }

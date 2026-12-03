@@ -218,10 +218,11 @@ ledger_quota = 100000                        # operation keys kept per tenant
 
 With `state_file`, changes are appended to a journal beside it
 (`<state>.journal.<generation>`) instead of rewriting the whole file:
-- **Records.** Each one holds what changed: the sessions, endpoints and
-  recordings touched, new tombstones, the other state when it changed,
-  and a keyed operation's outcome. It is not the whole state, so its cost
-  does not grow with the number of calls.
+- **Records.** Each one holds what changed: the sessions, endpoints,
+  recordings, parties' labels, connections and owned resources touched,
+  new tombstones, the other (small) state when it changed, and a keyed
+  operation's outcome. It is not the whole state, so its cost does not
+  grow with the number of calls.
 - **Syncs.** They run on a thread of their own, many records at once
   (group commit). A durable reply waits for its record; nothing else
   waits for the disk.

@@ -61,7 +61,8 @@ pub(super) fn all_parties(d: &Dict<'_>) -> bool {
 
 /// Each call's labels: (tag, label), one label per party and one party per
 /// label.
-pub(super) type Labels = std::collections::HashMap<Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>>;
+/// (Tracked: the state journal writes the calls whose labels changed.)
+pub(super) type Labels = super::tracked::Tracked<Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>>;
 
 /// Which of a request's parties to read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

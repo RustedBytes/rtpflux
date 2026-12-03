@@ -97,9 +97,104 @@ impl<K: Eq + Hash + Clone, V> FromIterator<(K, V)> for Tracked<K, V> {
     }
 }
 
+/// A list of distinct items that knows which were added or removed since
+/// the journal last wrote it (like [`Tracked`], for a list without keys).
+#[derive(Debug, Clone)]
+pub(super) struct TrackedList<T> {
+    list: Vec<T>,
+    dirty: Vec<T>,
+}
+
+impl<T> Default for TrackedList<T> {
+    fn default() -> Self {
+        TrackedList {
+            list: Vec::new(),
+            dirty: Vec::new(),
+        }
+    }
+}
+
+impl<T> Deref for TrackedList<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.list
+    }
+}
+
+impl<T: PartialEq + Clone> TrackedList<T> {
+    fn touch(dirty: &mut Vec<T>, x: &T) {
+        if !dirty.contains(x) {
+            dirty.push(x.clone());
+        }
+    }
+
+    pub(super) fn push(&mut self, x: T) {
+        Self::touch(&mut self.dirty, &x);
+        self.list.push(x);
+    }
+
+    pub(super) fn retain(&mut self, mut keep: impl FnMut(&T) -> bool) {
+        let dirty = &mut self.dirty;
+        self.list.retain(|x| {
+            let k = keep(x);
+            if !k {
+                Self::touch(dirty, x);
+            }
+            k
+        });
+    }
+
+    /// The items changed since the last call, each with whether it is in
+    /// the list now (and forget them).
+    pub(super) fn take_changes(&mut self) -> Vec<(T, bool)> {
+        std::mem::take(&mut self.dirty)
+            .into_iter()
+            .map(|x| {
+                let present = self.list.contains(&x);
+                (x, present)
+            })
+            .collect()
+    }
+
+    /// Forget what changed (it is all written).
+    pub(super) fn forget_changes(&mut self) {
+        self.dirty.clear();
+    }
+}
+
+impl<'a, T> IntoIterator for &'a TrackedList<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.list.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_changes_are_recorded() {
+        let mut l: TrackedList<u32> = TrackedList::default();
+        l.push(1);
+        l.push(2);
+        l.push(3);
+        let mut c = l.take_changes();
+        c.sort_unstable();
+        assert_eq!(c, [(1, true), (2, true), (3, true)]);
+        l.retain(|&x| x != 2);
+        assert_eq!(l.take_changes(), [(2, false)]);
+        assert_eq!(l.take_changes(), []);
+        // Added and removed again before a record: written as gone.
+        l.push(4);
+        l.retain(|&x| x != 4);
+        l.retain(|_| true);
+        assert_eq!(l.take_changes(), [(4, false)]);
+        assert_eq!(&*l, [1, 3]);
+    }
 
     #[test]
     fn every_change_is_recorded() {

@@ -442,6 +442,7 @@ fn a_kill_keeps_what_was_changed_a_second_before() {
             ("command", "offer"),
             ("call-id", "ng-call"),
             ("from-tag", "ng-a"),
+            ("label", "ng-caller"),
             ("sdp", sdp),
         ],
     );
@@ -457,6 +458,16 @@ fn a_kill_keeps_what_was_changed_a_second_before() {
     assert_eq!(found["endpoint_id"], ep);
     let q = ng(UNKEYED, &[("command", "query"), ("call-id", "ng-call")]);
     assert!(q.contains("6:result2:ok"), "the ng call: {q}");
+    // Its party's label too (journaled one by one).
+    let q = ng(
+        UNKEYED,
+        &[
+            ("command", "query"),
+            ("call-id", "ng-call"),
+            ("label", "ng-caller"),
+        ],
+    );
+    assert!(q.contains("5:label9:ng-caller"), "the label: {q}");
     api.call("endpoint.destroy", json!({"endpoint_id": gone}))
         .unwrap();
     std::thread::sleep(Duration::from_millis(1500));
