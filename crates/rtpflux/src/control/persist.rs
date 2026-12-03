@@ -51,6 +51,12 @@ fn saved_tags(s: &state::SavedSession) -> Option<(SessionKey, Option<Vec<u8>>)> 
     Some((key, to_tag))
 }
 
+/// A connection as saved: (call-id, tag) of each party, as hex.
+#[allow(clippy::ptr_arg)]
+fn saved_connection((a, b): &(SessionKey, SessionKey)) -> [(String, String); 2] {
+    [a, b].map(|p| (state::hex(&p.0), state::hex(&p.1)))
+}
+
 /// The parties' SDPs of a saved session.
 fn restored_sdps(s: &state::SavedSession) -> Vec<(Vec<u8>, Vec<u8>)> {
     s.sdps
@@ -202,7 +208,7 @@ impl Control {
             };
             sessions.push(self.saved_session(&key, &s, live));
         }
-        let mut saved = self.snapshot_parts();
+        let mut saved = self.snapshot_parts(true);
         saved.sessions = sessions;
         saved.endpoints = self.saved_endpoints();
         saved.native = {
@@ -215,27 +221,32 @@ impl Control {
 
     /// The state but its sessions, endpoints and native part: what is
     /// kept about them (subscriptions, connections, copies, labels).
-    fn snapshot_parts(&mut self) -> state::Saved {
+    /// Without `whole`, a journal record's globals: no connections or
+    /// labels (written one by one) and no time (or every record would
+    /// differ from the last).
+    fn snapshot_parts(&mut self, whole: bool) -> state::Saved {
         state::Saved {
             version: state::VERSION,
             journal_gen: self
                 .journal
                 .as_ref()
                 .map_or(0, journal::Journal::generation),
-            saved_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            saved_ms: if whole { unix_ms() } else { 0 },
             sessions: Vec::new(),
             subscriptions: self.saved_subscriptions(),
             // Those whose parties are both still there.
-            connections: self
-                .connections
-                .iter()
-                .filter(|(a, b)| {
-                    self.party_legs(&a.0, &a.1).is_some() && self.party_legs(&b.0, &b.1).is_some()
-                })
-                .map(|(a, b)| [a, b].map(|p| (state::hex(&p.0), state::hex(&p.1))))
-                .collect(),
+            connections: if whole {
+                self.connections
+                    .iter()
+                    .filter(|(a, b)| {
+                        self.party_legs(&a.0, &a.1).is_some()
+                            && self.party_legs(&b.0, &b.1).is_some()
+                    })
+                    .map(saved_connection)
+                    .collect()
+            } else {
+                Vec::new()
+            },
             copies: self
                 .copies
                 .iter()
@@ -244,14 +255,17 @@ impl Control {
                 })
                 .map(|(a, b, both)| ([a, b].map(|p| (state::hex(&p.0), state::hex(&p.1))), *both))
                 .collect(),
-            labels: self
-                .labels
-                .iter()
-                .flat_map(|(call, list)| {
-                    list.iter()
-                        .map(move |(tag, label)| [call, tag, label].map(|x| state::hex(x)))
-                })
-                .collect(),
+            labels: if whole {
+                self.labels
+                    .iter()
+                    .flat_map(|(call, list)| {
+                        list.iter()
+                            .map(move |(tag, label)| [call, tag, label].map(|x| state::hex(x)))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            },
             endpoints: Vec::new(),
             native: state::SavedNative::default(),
         }
@@ -449,15 +463,19 @@ impl Control {
         self.native.endpoints.forget_changes();
         self.native.recordings.forget_changes();
         self.native.tombs_new.clear();
+        self.labels.forget_changes();
+        self.connections.forget_changes();
+        self.native.owned.forget_changes();
     }
 
-    /// The state but its sessions, endpoints, recordings and tombstones
-    /// (each journal record has those that changed), encoded.
+    /// The state but its sessions, endpoints, recordings, tombstones,
+    /// labels, connections and owned resources (each journal record has
+    /// those that changed). Small: what does not grow with the calls.
     fn globals(&mut self) -> state::Saved {
         let mut native = self.saved_native();
         self.saved_native_parts(&mut native, false);
         native.tombstones.clear();
-        let mut g = self.snapshot_parts();
+        let mut g = self.snapshot_parts(false);
         g.native = native;
         g
     }
@@ -516,6 +534,35 @@ impl Control {
                 (id, r)
             })
             .collect();
+        let labels = self
+            .labels
+            .take_changes()
+            .into_iter()
+            .map(|call| {
+                let list = self.labels.get(&call).map(|l| {
+                    l.iter()
+                        .map(|(t, l)| (state::hex(t), state::hex(l)))
+                        .collect()
+                });
+                (state::hex(&call), list)
+            })
+            .collect();
+        let connections = self
+            .connections
+            .take_changes()
+            .into_iter()
+            .map(|(c, present)| (saved_connection(&c), present))
+            .collect();
+        let owned = self
+            .native
+            .owned
+            .take_changes()
+            .into_iter()
+            .map(|id| {
+                let o = self.native.owned.get(&id).cloned();
+                (id, o)
+            })
+            .collect();
         let globals = self.globals();
         let changed_globals = match (serde_json::to_vec(&globals), self.journal.as_mut()) {
             (Ok(bytes), Some(j)) => j.globals_changed(&bytes),
@@ -527,7 +574,12 @@ impl Control {
             endpoints,
             recordings,
             tombs: std::mem::take(&mut self.native.tombs_new),
+            labels,
+            connections,
+            owned,
             globals: changed_globals.then(|| Box::new(globals)),
+            per_entry: true,
+            at_ms: unix_ms(),
             ledger,
         }
     }

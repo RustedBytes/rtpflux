@@ -576,7 +576,7 @@ pub struct Native {
     pub(super) ng_protect: bool,
     /// Under `[ha]`: resource id (an endpoint's, `mixer_id:N`,
     /// `stream_id:N`) → the (tenant, group) owning it.
-    pub(super) owned: HashMap<String, (String, String)>,
+    pub(super) owned: super::tracked::Tracked<String, (String, String)>,
     subscribers: Vec<(u64, Subscriber)>,
     next_subscription: u64,
     /// This run's id (`boot-` and 32 hex digits), and the previous run's.

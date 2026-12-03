@@ -5,8 +5,10 @@
 //!     cargo test --release -p rtpflux --test durable -- --ignored --nocapture
 //!
 //! 16 connections at once make and destroy endpoints (each operation with
-//! its own key), first with 10 live endpoints, then with 1000. Printed:
-//! operations per second, and each operation's p50 and p99 latency.
+//! its own key), first with 10 live endpoints, then with 1000, then with
+//! 1000 more bridged in pairs (a B2BUA's calls: labelled parties and
+//! connections). Printed: operations per second, and each operation's p50
+//! and p99 latency.
 
 use rtpflux::config::Config;
 use rtpflux::daemon::Daemon;
@@ -36,7 +38,7 @@ fn relay(dir: &Path) -> (Daemon, PathBuf) {
         min = 20000
         max = 39999
         [sessions]
-        max = 2000
+        max = 4000
         state_file = "{}"
         ledger = "{}"
         [runtime]
@@ -130,6 +132,32 @@ fn load() {
     let (rate, lat) = run(&sock, CONNS, PAIRS, "b");
     eprintln!(
         "DURABLE: 1000 live endpoints: {rate:.0} keyed operations/s, p50 {:.1} ms, p99 {:.1} ms",
+        pct(&lat, 50),
+        pct(&lat, 99)
+    );
+    // 500 bridged calls more (2000 live endpoints).
+    let opts = json!({"flags": ["trust-address"], "endpoint-learning": "off"});
+    for i in 0..500 {
+        let ep = |side: &str, port: u16| {
+            let sdp = format!(
+                "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
+                 m=audio {port} RTP/AVP 0\r\na=sendrecv\r\n"
+            );
+            json!({"remote_sdp": sdp, "options": opts,
+                   "idempotency_key": format!("call-{i}-{side}")})
+        };
+        let a = api.call("endpoint.create", ep("a", 4000)).unwrap();
+        let b = api.call("endpoint.create", ep("b", 4002)).unwrap();
+        api.call(
+            "bridge.attach",
+            json!({"endpoint_id": a["endpoint_id"], "peer_endpoint_id": b["endpoint_id"],
+                   "idempotency_key": format!("call-{i}-bridge")}),
+        )
+        .unwrap();
+    }
+    let (rate, lat) = run(&sock, CONNS, PAIRS, "c");
+    eprintln!(
+        "DURABLE: 1000 live endpoints and 500 bridged calls: {rate:.0} keyed operations/s, p50 {:.1} ms, p99 {:.1} ms",
         pct(&lat, 50),
         pct(&lat, 99)
     );
