@@ -156,7 +156,11 @@ fn starts_serves_and_stops_saving_its_calls() {
 
 #[test]
 fn a_taken_address_fails_to_start() {
-    let taken = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // Any free port but the media ports' (a control port among them is
+    // refused by the configuration's checks, before any listening).
+    let taken = std::iter::repeat_with(|| UdpSocket::bind("127.0.0.1:0").unwrap())
+        .find(|s| !(52_100..=52_163).contains(&s.local_addr().unwrap().port()))
+        .unwrap();
     let config = Config::from_toml(&format!(
         "[control]\nlisten = [\"{}\"]\n[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n\
          [ports]\nmin = 52100\nmax = 52163\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n",
