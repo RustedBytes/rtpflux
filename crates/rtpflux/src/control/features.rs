@@ -58,10 +58,7 @@ impl Control {
     /// (relay call, its leg, the G.711 law that side receives).
     fn listeners(&self, call_id: &[u8], tag: Option<&[u8]>) -> Vec<(CallId, CallLeg, Option<Pt>)> {
         let mut targets = Vec::new();
-        for (key, s) in &self.sessions {
-            if key.0 != call_id {
-                continue;
-            }
+        for (key, s) in self.sessions.of_call(call_id) {
             for party in [Party::A, Party::B] {
                 let named = tag.is_none_or(|t| side_of(key, s, t) == Some(party));
                 if named {
@@ -189,10 +186,7 @@ impl Control {
         let volume = u8::try_from(int("volume", 8, 0..=63)?).unwrap_or(8);
         // (call, the listener's relay leg, how it hears the tones).
         let mut targets: Vec<(CallId, CallLeg, Option<ToneMode>)> = Vec::new();
-        for (key, s) in &self.sessions {
-            if key.0 != call_id {
-                continue;
-            }
+        for (key, s) in self.sessions.of_call(&call_id) {
             for sender in [Party::A, Party::B] {
                 // The sender, by tag or label; `all`: every party.
                 let named = match &tag {
@@ -279,9 +273,8 @@ impl Control {
         let metadata = self.recording_metadata(d)?;
         // (relay call, dialog, its to-tag, section, section state)
         let mut targets = Vec::new();
-        for (key, s) in &self.sessions {
-            let c = &key.0;
-            if *c != call_id || tag.is_some_and(|t| side_of(key, s, t).is_none()) {
+        for (key, s) in self.sessions.of_call(&call_id) {
+            if tag.is_some_and(|t| side_of(key, s, t).is_none()) {
                 continue;
             }
             for (i, st) in s.media.iter().enumerate() {
@@ -356,8 +349,8 @@ impl Control {
         let tag = d.get_bytes(b"from-tag");
         let ids: Vec<CallId> = self
             .sessions
-            .iter()
-            .filter(|(key, s)| key.0 == call_id && tag.is_none_or(|t| side_of(key, s, t).is_some()))
+            .of_call(&call_id)
+            .filter(|(key, s)| tag.is_none_or(|t| side_of(key, s, t).is_some()))
             .flat_map(|(_, s)| s.media.iter().flatten().map(|st| st.ports.id))
             .collect();
         if ids.is_empty() {
@@ -432,10 +425,7 @@ impl Control {
         };
         // (call, relay leg) of every side the request names.
         let mut targets: Vec<(CallId, CallLeg)> = Vec::new();
-        for (key, s) in &self.sessions {
-            if key.0 != call_id {
-                continue;
-            }
+        for (key, s) in self.sessions.of_call(&call_id) {
             for party in [Party::A, Party::B] {
                 let named = tag
                     .as_deref()

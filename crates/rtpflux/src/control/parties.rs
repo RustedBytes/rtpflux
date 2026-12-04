@@ -17,6 +17,7 @@
 use super::{Control, Error, RequestError, Session, SessionKey, base_tag};
 use crate::control::media::Party;
 use rtpflux_ng::bencode::Dict;
+use std::time::{Duration, Instant};
 
 /// What separates the offerer's tag of a dialog's pair key from the other
 /// party's (no SIP tag holds a NUL).
@@ -62,6 +63,17 @@ pub(super) fn all_parties(d: &Dict<'_>) -> bool {
 /// Each call's labels: (tag, label), one label per party and one party per
 /// label.
 /// (Tracked: the state journal writes the calls whose labels changed.)
+/// What [`Control::prune_parties`] last read: while it is the same, no
+/// party can have gone but by a `to-tag` replaced.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct PruneMark {
+    removals: u64,
+    subscriptions: usize,
+    labels: usize,
+    connections: usize,
+    copies: usize,
+}
+
 pub(super) type Labels = super::tracked::Tracked<Vec<u8>, Vec<(Vec<u8>, Vec<u8>)>>;
 
 /// Which of a request's parties to read.
@@ -145,8 +157,8 @@ impl Control {
     /// Whether `tag` is a party of `call_id` (in a dialog of it).
     pub(super) fn knows(&self, call_id: &[u8], tag: &[u8]) -> bool {
         self.sessions
-            .iter()
-            .any(|(k, s)| k.0 == call_id && side_of(k, s, tag).is_some())
+            .of_call(call_id)
+            .any(|(k, s)| side_of(k, s, tag).is_some())
     }
 
     /// The dialog an offer from the offerer of `key` with `to-tag` `peer`
@@ -179,11 +191,9 @@ impl Control {
         peer: Option<&[u8]>,
     ) -> Option<SessionKey> {
         self.sessions
-            .iter()
+            .of_call(call_id)
             .find(|(k, s)| {
-                k.0 == call_id
-                    && s.to_tag.as_deref() == Some(offerer)
-                    && peer.is_none_or(|p| base_tag(&k.1) == p)
+                s.to_tag.as_deref() == Some(offerer) && peer.is_none_or(|p| base_tag(&k.1) == p)
             })
             .map(|(k, _)| k.clone())
     }
@@ -199,6 +209,38 @@ impl Control {
         if self.labels.is_empty() && self.connections.is_empty() && self.copies.is_empty() {
             return;
         }
+        // Reading every dialog on every request made a relay's cost per
+        // request grow with the calls it held: read them again only when
+        // a party can have gone (a dialog or a subscription removed, a
+        // label, connection or copy added) and at least every second
+        // (a dialog's `to-tag` replaced).
+        let mark = PruneMark {
+            removals: self.sessions.removals(),
+            subscriptions: self.subscriptions.len(),
+            labels: self.labels.len(),
+            connections: self.connections.len(),
+            copies: self.copies.len(),
+        };
+        let now = Instant::now();
+        if self
+            .pruned
+            .as_ref()
+            .is_some_and(|(m, at)| *m == mark && now.duration_since(*at) < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.prune_parties_now();
+        let mark = PruneMark {
+            labels: self.labels.len(),
+            connections: self.connections.len(),
+            copies: self.copies.len(),
+            ..mark
+        };
+        self.pruned = Some((mark, now));
+    }
+
+    /// Drop the labels, connections and copies of parties that are gone.
+    fn prune_parties_now(&mut self) {
         if !self.connections.is_empty() || !self.copies.is_empty() {
             // Every party of every dialog, once.
             let parties: std::collections::HashSet<(&[u8], &[u8])> = self

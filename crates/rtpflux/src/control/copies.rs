@@ -35,7 +35,7 @@ impl Control {
         }
         if !calls
             .iter()
-            .all(|c| self.sessions.keys().any(|k| k.0 == *c))
+            .all(|c| self.sessions.of_call(c).next().is_some())
         {
             return Err(Error::UnknownCall);
         }
@@ -98,10 +98,7 @@ impl Control {
             self.stop_copies(|f, _| f == p);
         }
         let mut legs = Vec::new();
-        for (key, s) in &self.sessions {
-            if key.0 != p.0 {
-                continue;
-            }
+        for (key, s) in self.sessions.of_call(&p.0) {
             let Some(party) = side_of(key, s, &p.1) else {
                 continue;
             };
@@ -196,7 +193,7 @@ impl Control {
 
     /// The parties (tags) of `call_id`'s dialogs, in their dialogs' order.
     fn parties_of(&self, call_id: &[u8]) -> Vec<Vec<u8>> {
-        let mut keys: Vec<&SessionKey> = self.sessions.keys().filter(|k| k.0 == call_id).collect();
+        let mut keys: Vec<&SessionKey> = self.sessions.of_call(call_id).map(|(k, _)| k).collect();
         keys.sort();
         let mut out: Vec<Vec<u8>> = Vec::new();
         for k in keys {

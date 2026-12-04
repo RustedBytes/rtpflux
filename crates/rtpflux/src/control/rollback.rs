@@ -43,15 +43,14 @@ impl Control {
         if to.is_none() && via.is_none() {
             return Err(Error::Missing("to-tag".to_owned()));
         }
-        if !self.sessions.keys().any(|k| k.0 == call_id) {
+        if self.sessions.of_call(call_id).next().is_none() {
             return Err(Error::UnknownCall);
         }
         let key = self
             .sessions
-            .iter()
+            .of_call(call_id)
             .find(|(k, s)| {
-                k.0 == call_id
-                    && side_of(k, s, from).is_some()
+                side_of(k, s, from).is_some()
                     && to.is_none_or(|t| side_of(k, s, t).is_some())
                     && via.is_none_or(|v| s.via_branch.as_deref() == Some(v))
             })

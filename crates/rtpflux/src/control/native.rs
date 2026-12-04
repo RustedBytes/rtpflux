@@ -574,6 +574,10 @@ pub struct Native {
     pub(super) tombs_compact: bool,
     /// `ng` may not change calls holding native endpoints.
     pub(super) ng_protect: bool,
+    /// The earliest lease to run out, as of the last look at every
+    /// endpoint (or set since); and when that look was.
+    pub(super) next_lease: Option<Instant>,
+    pub(super) swept: Option<Instant>,
     /// Under `[ha]`: resource id (an endpoint's, `mixer_id:N`,
     /// `stream_id:N`) → the (tenant, group) owning it.
     pub(super) owned: super::tracked::Tracked<String, (String, String)>,
@@ -805,6 +809,11 @@ fn bytes(s: &[u8]) -> B {
 }
 
 impl Native {
+    /// A lease runs out at `due`: the endpoints are looked at by then.
+    pub(super) fn lease_due(&mut self, due: Instant) {
+        self.next_lease = Some(self.next_lease.map_or(due, |n| n.min(due)));
+    }
+
     /// A generation not given before.
     fn new_generation(&mut self) -> u64 {
         self.generation_seq += 1;
@@ -1731,6 +1740,9 @@ impl Control {
             origin: (super::origin::new_session(), 0),
             local_sdp: None,
         };
+        if let Some((_, due)) = ep.lease {
+            self.native.lease_due(due);
+        }
         self.native.endpoints.insert(id.clone(), ep);
         if let Some(x) = external_id {
             self.native
@@ -2158,7 +2170,9 @@ impl Control {
             ));
         };
         if let Some(e) = self.native.endpoints.get_mut(&ep.id) {
-            e.lease = Some((ms, Instant::now() + Duration::from_millis(ms)));
+            let due = Instant::now() + Duration::from_millis(ms);
+            e.lease = Some((ms, due));
+            self.native.lease_due(due);
         }
         Ok(json!({"lease_ms": ms}))
     }
@@ -2649,22 +2663,62 @@ impl Control {
 
     /// Endpoints whose media is gone (deleted with `ng`, timed out) are
     /// destroyed; leases that ran out destroy theirs.
+    ///
+    /// Run after every request, so it looks only at what can have changed:
+    /// the endpoints of the dialogs removed since (an endpoint lives as
+    /// long as its dialog, `(session, id)` or the created party's), and
+    /// every endpoint only once a lease is due, once a second, or when too
+    /// many dialogs went at once to name them.
     pub(super) fn native_reconcile(&mut self, reason: &'static str) {
+        let removed = self.sessions.take_removed();
         if self.native.endpoints.is_empty() {
             return;
         }
         let now = Instant::now();
-        let mut gone = Vec::new();
-        let mut expired = Vec::new();
-        for ep in self.native.endpoints.values() {
+        let sweep = removed.is_none()
+            || self.native.next_lease.is_some_and(|t| t <= now)
+            || self
+                .native
+                .swept
+                .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1));
+        let alive = |ep: &Endpoint| {
             let (call, tag) = (ep.session.as_bytes(), ep.id.as_bytes());
             let creator = [super::create::CREATOR, tag].concat();
-            let alive = self.sessions.contains_key(&(call.to_vec(), tag.to_vec()))
-                || self.sessions.contains_key(&(call.to_vec(), creator));
-            if !alive {
-                gone.push(ep.id.clone());
-            } else if ep.lease.is_some_and(|l| l.1 <= now) {
-                expired.push(ep.id.clone());
+            self.sessions.contains_key(&(call.to_vec(), tag.to_vec()))
+                || self.sessions.contains_key(&(call.to_vec(), creator))
+        };
+        let mut gone = Vec::new();
+        let mut expired = Vec::new();
+        if sweep {
+            let mut next_lease: Option<Instant> = None;
+            for ep in self.native.endpoints.values() {
+                if !alive(ep) {
+                    gone.push(ep.id.clone());
+                } else if let Some((_, due)) = ep.lease {
+                    if due <= now {
+                        expired.push(ep.id.clone());
+                    } else {
+                        next_lease = Some(next_lease.map_or(due, |n| n.min(due)));
+                    }
+                }
+            }
+            self.native.next_lease = next_lease;
+            self.native.swept = Some(now);
+        } else {
+            for (call, tag) in removed.unwrap_or_default() {
+                // The endpoint whose dialog that was: its id is the tag,
+                // or the created party's tag without its prefix.
+                let id = tag.strip_prefix(super::create::CREATOR).unwrap_or(&tag);
+                let Ok(id) = std::str::from_utf8(id) else {
+                    continue;
+                };
+                if let Some(ep) = self.native.endpoints.get(id)
+                    && ep.session.as_bytes() == call.as_slice()
+                    && !alive(ep)
+                    && !gone.contains(&ep.id)
+                {
+                    gone.push(ep.id.clone());
+                }
             }
         }
         for id in gone {

@@ -154,10 +154,8 @@ impl Control {
     fn dialogs(&self, call_id: &[u8], tag: Option<&[u8]>) -> Vec<SessionKey> {
         let mut keys: Vec<SessionKey> = self
             .sessions
-            .iter()
-            .filter(|(k, s)| {
-                k.0.as_slice() == call_id && tag.is_none_or(|t| side_of(k, s, t).is_some())
-            })
+            .of_call(call_id)
+            .filter(|(k, s)| tag.is_none_or(|t| side_of(k, s, t).is_some()))
             .map(|(k, _)| k.clone())
             .collect();
         keys.sort();

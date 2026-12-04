@@ -242,6 +242,25 @@ endpoints with keys, durable, on an i9-9900K):
 | 10 | 63 operations/s, p50 222 ms | 2943 operations/s, p50 4.7 ms |
 | 1000 | 17 operations/s, p50 783 ms | 1677 operations/s, p50 8.0 ms (p99 101 ms: compactions) |
 
+The control thread's work per request does not grow with the calls a
+relay holds either. A call's dialogs are found through an index by
+`call-id`. Endpoints whose dialogs went away are found from the dialogs
+removed, and expired leases from the next lease deadline, with one full
+pass a second. Parties' labels and connections are pruned only when a
+party can have gone. The active-call count is kept, not counted. Same
+test on another machine (a cloud VM), with 500 bridged calls on top
+(labelled parties and connections):
+
+| Live endpoints | Before | Now |
+|---|---|---|
+| 1000 | ≈1800 operations/s, p50 8.2 ms | ≈5500 operations/s, p50 2.2 ms |
+| 1000, and 500 bridged calls | ≈480 operations/s, p50 31 ms | ≈1300 operations/s, p50 12 ms |
+
+Through a B2BUA (Ferroswitch, two endpoints and a bridge per call, 20
+calls a second), the control thread's CPU per call set up went from about
+2.2 + 0.0145 ms per live call to about 2.3 + 0.0058 ms: 25.4 → 11.0 ms
+with 1600 live calls, 30.4 → 16.1 ms with 2400.
+
 A slow disk no longer stops the control thread either. Before, a request
 could time out (`the relay is busy`) behind a state file sync.
 

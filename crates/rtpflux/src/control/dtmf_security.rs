@@ -221,10 +221,7 @@ impl Control {
         tag: Option<&[u8]>,
     ) -> Vec<(CallId, CallLeg, MediaState, Party)> {
         let mut out = Vec::new();
-        for (key, s) in &self.sessions {
-            if key.0 != call_id {
-                continue;
-            }
+        for (key, s) in self.sessions.of_call(call_id) {
             for party in [Party::A, Party::B] {
                 if tag.is_some_and(|t| side_of(key, s, t) != Some(party)) {
                     continue;

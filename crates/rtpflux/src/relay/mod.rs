@@ -104,6 +104,9 @@ pub struct Relay {
     ended: Vec<CallId>,
     /// Deletes a full worker queue refused, to send again.
     unsent_deletes: Vec<CallId>,
+    /// How many of `calls` are `ending` (so the live ones are counted
+    /// without reading them all).
+    ending_calls: usize,
     offload: Option<(Sender<OffloadMsg>, JoinHandle<()>)>,
     identity: crate::dtls::Identity,
     /// The recording conversion thread and its queue.
@@ -399,6 +402,7 @@ impl Relay {
             silent_timeout_ms: config.sessions.silent_timeout.saturating_mul(1000),
             ended: Vec::new(),
             unsent_deletes: Vec::new(),
+            ending_calls: 0,
             offload,
             identity,
             converter: Some((jobs, converter)),
@@ -416,6 +420,9 @@ impl Relay {
         }
         while let Ok(Event::Closed { call, timed_out }) = self.events.try_recv() {
             if let Some(c) = self.calls.remove(&call) {
+                if c.ending {
+                    self.ending_calls = self.ending_calls.saturating_sub(1);
+                }
                 let alloc = &mut self.shards[c.shard].alloc;
                 alloc.free(c.port_a);
                 alloc.free(c.port_b);
