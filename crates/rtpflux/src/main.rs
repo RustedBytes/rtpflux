@@ -80,6 +80,10 @@ fn main() -> ExitCode {
         log::warn!("configuration: {warning}");
     }
     if let Some(warning) = raise_fd_limit(config.sessions.max) {
+        if config.sessions.require_fd_limit {
+            log::error!("{warning} (sessions.require_fd_limit)");
+            return ExitCode::FAILURE;
+        }
         log::warn!("{warning}");
     }
     // Block SIGINT/SIGTERM before any thread starts (threads inherit the

@@ -662,6 +662,43 @@ fn a_party_is_created_from_its_offer() {
         let (r, _, _) = call(&client, srv.addr, &request(cookie, &pairs));
         assert_eq!(r, "error", "{cookie}");
     }
+    // Nor may a plain offer or answer use one outside a created dialog:
+    // that side would never be bound.
+    let sdp = offer("sendrecv");
+    for (cookie, command, call_id, field) in [
+        ("e3", "offer", "new-1", "from-tag"),
+        ("e4", "offer", "new-1", "to-tag"),
+        ("e5", "answer", "in-1", "to-tag"),
+    ] {
+        let mut pairs = vec![
+            ("command", V::S(command.as_bytes())),
+            ("call-id", V::S(call_id.as_bytes())),
+            ("sdp", V::S(sdp.as_bytes())),
+            (field, V::S(b"rtpflux-create:other")),
+        ];
+        if field == "to-tag" {
+            pairs.push(("from-tag", V::S(b"caller")));
+        }
+        let (r, why, _) = call(&client, srv.addr, &request(cookie, &pairs));
+        assert_eq!(r, "error", "{cookie}");
+        assert!(
+            String::from_utf8_lossy(&why).contains("reserved"),
+            "{cookie}"
+        );
+    }
+    // In the created dialog, the relay's own tag is the caller's peer: a
+    // plain re-offer naming it is accepted.
+    ok(
+        "i3",
+        &[
+            ("command", V::S(b"offer")),
+            ("call-id", V::S(b"in-1")),
+            ("from-tag", V::S(b"caller")),
+            ("to-tag", V::S(b"rtpflux-create:caller")),
+            ("sdp", V::S(sdp.as_bytes())),
+            ("flags", V::L(flags)),
+        ],
+    );
     // `delete` of the party ends its media.
     ok(
         "d",

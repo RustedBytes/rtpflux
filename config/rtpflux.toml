@@ -74,6 +74,10 @@ final_timeout = 0
 # third parties; a phone whose NAT mapping changes mid-call is not
 # followed).
 strict_source = false
+# Refuse to start when the open-file limit (raised to the hard limit)
+# cannot cover max sessions, 4 sockets each, plus a reserve; otherwise
+# only warn.
+require_fd_limit = false
 # Keep calls across restarts: the dialogs are written here within a second
 # of every change (at most once a second: a crash can lose the last
 # second's changes) and on shutdown, and recreated on their ports at start

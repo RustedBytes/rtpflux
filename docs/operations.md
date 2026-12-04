@@ -245,7 +245,11 @@ drop-in (`systemctl edit rtpflux`).
   ledger files, recordings. New media past the rest is refused with
   `exhausted` (native API) or `no free file descriptors for media
   sockets` (ng), and passes when calls end. Watch
-  `rtpflux_media_sockets` against `rtpflux_media_socket_budget`.
+  `rtpflux_media_sockets` against `rtpflux_media_socket_budget`. At
+  start the relay raises its open-file limit to the hard limit and warns
+  when that cannot cover `sessions.max` (four sockets each) plus the
+  reserve. With `[sessions] require_fd_limit = true` it refuses to start
+  instead.
 - **CPU:** in the benchmark, four worker threads relayed 200,000 plain
   RTP packets per second (2,000 G.711 calls) using about three CPUs. See
   [Benchmarks](benchmarks.md). SRTP adds a little; Opus transcoding costs

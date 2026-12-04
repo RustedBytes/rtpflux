@@ -246,6 +246,10 @@ pub struct Sessions {
     /// (no injection, but a phone whose NAT mapping changes mid-call is
     /// not followed).
     pub strict_source: bool,
+    /// Refuse to start when the open-file limit, raised to its hard
+    /// limit, cannot cover `max` sessions (4 sockets each) on top of the
+    /// descriptors kept for everything else; otherwise only warn.
+    pub require_fd_limit: bool,
     /// Write the dialogs here within a second of a change (at most once a
     /// second, so a crash can lose the last second's changes) and on
     /// shutdown, and restore them at start (none: calls do not survive a
@@ -296,6 +300,7 @@ impl Default for Sessions {
             final_timeout: 0,
             offer_timeout: 3_600,
             strict_source: false,
+            require_fd_limit: false,
             state_file: None,
             redis: None,
             redis_key: crate::redis::DEFAULT_KEY.to_owned(),

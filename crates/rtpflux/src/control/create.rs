@@ -36,6 +36,27 @@ pub(super) fn is_creator(tag: &[u8]) -> bool {
     tag.starts_with(CREATOR)
 }
 
+impl Control {
+    /// An ng `offer` or `answer` may carry a tag with the [`CREATOR`]
+    /// prefix only in a dialog the relay created (`create`, `create from
+    /// offer`): such a side is never bound to sockets, so a new dialog
+    /// with one would have a side that cannot carry media.
+    pub(super) fn reserved_tags(&self, req: &Dict<'_>) -> Result<(), Error> {
+        let call = req.get_bytes(b"call-id").unwrap_or_default();
+        for field in [&b"from-tag"[..], b"to-tag"] {
+            if let Some(party) = req.get_bytes(field).and_then(|t| t.strip_prefix(CREATOR))
+                && self.created_dialog(call, party).is_none()
+            {
+                return Err(Error::unsupported(format!(
+                    "{}: the prefix rtpflux-create: is reserved for the relay's own parties",
+                    String::from_utf8_lossy(field)
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The formats of a codec the template offers: payload type, `a=rtpmap`
 /// value and `a=fmtp`, if any.
 fn format(name: &[u8]) -> Option<(u8, &'static str, Option<&'static str>)> {

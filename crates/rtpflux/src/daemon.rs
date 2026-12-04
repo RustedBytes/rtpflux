@@ -292,14 +292,16 @@ pub fn raise_fd_limit(sessions: usize) -> Option<String> {
     fd_shortfall(limit, sessions)
 }
 
-/// The warning when `limit` open files cannot serve `sessions` calls.
+/// The warning when `limit` open files cannot serve `sessions` calls: 4
+/// sockets each, on top of the [`socket_reserve`].
 fn fd_shortfall(limit: u64, sessions: usize) -> Option<String> {
     let needed = u64::try_from(sessions.saturating_mul(4))
         .unwrap_or(u64::MAX)
-        .saturating_add(64);
+        .saturating_add(socket_reserve(limit));
     (limit < needed).then(|| {
         format!(
-            "open-file limit {limit} is below the {needed} that sessions.max = {sessions} may need (up to 4 sockets per session, 2 per native endpoint); raise LimitNOFILE / ulimit -n"
+            "open-file limit {limit} is below the {needed} that sessions.max = {sessions} may need (up to 4 sockets per session, 2 per native endpoint, and {} for everything else); raise LimitNOFILE / ulimit -n",
+            socket_reserve(limit)
         )
     })
 }
@@ -925,7 +927,7 @@ mod tests {
         assert_eq!(fd_shortfall(1_000_000, 100), None);
         let w = fd_shortfall(1024, 5000).unwrap();
         assert!(
-            w.contains("20064") && w.contains("sessions.max = 5000"),
+            w.contains("20256") && w.contains("sessions.max = 5000"),
             "{w}"
         );
         assert_eq!(raise_fd_limit(1), None, "a handful of calls always fits");

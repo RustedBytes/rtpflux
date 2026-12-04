@@ -183,6 +183,37 @@ fn binary() -> std::process::Command {
     std::process::Command::new(env!("CARGO_BIN_EXE_rtpflux"))
 }
 
+/// With `sessions.require_fd_limit`, an open-file limit that cannot cover
+/// `sessions.max` stops the binary before it binds anything.
+#[test]
+fn the_binary_refuses_a_low_fd_limit_when_asked() {
+    let dir = temp_dir("fd-limit");
+    let config = dir.join("rtpflux.toml");
+    std::fs::write(
+        &config,
+        "[control]\nlisten = [\"127.0.0.1:0\"]\n[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n\
+         [ports]\nmin = 40000\nmax = 59999\n[sessions]\nmax = 5000\nrequire_fd_limit = true\n\
+         [runtime]\nworkers = 1\n[log]\nformat = \"compact\"\n",
+    )
+    .unwrap();
+    // The hard limit too, so the binary cannot raise it.
+    let out = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -Sn 1024 && ulimit -Hn 1024 && exec \"$0\" -c \"$1\"",
+        ])
+        .arg(env!("CARGO_BIN_EXE_rtpflux"))
+        .arg(&config)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(
+        err.contains("open-file limit 1024") && err.contains("require_fd_limit"),
+        "{err}"
+    );
+}
+
 #[test]
 fn the_binary_checks_runs_and_stops_on_sigterm() {
     use nix::sys::signal::{Signal, kill};

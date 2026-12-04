@@ -833,6 +833,9 @@ impl Control {
 
     /// Run one command.
     fn dispatch(&mut self, command: &[u8], body: &Dict<'_>) -> Result<Reply, Error> {
+        if matches!(command, b"offer" | b"answer") {
+            self.reserved_tags(body)?;
+        }
         match command {
             b"ping" => Ok(Reply::Pong),
             b"offer" if list_contains(body, b"flags", b"fragment") => {

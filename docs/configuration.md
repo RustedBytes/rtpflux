@@ -160,6 +160,7 @@ silent_timeout = 3600  # the media timeout of calls on hold
 final_timeout = 0      # the longest a call may last (0: no limit)
 offer_timeout = 3600   # seconds an offer waits for its answer
 strict_source = false  # every call as if flagged strict-source
+require_fd_limit = false  # refuse to start when the open-file limit cannot cover max
 # state_file = "/var/lib/rtpflux/state.json"
 # redis = "redis://:password@127.0.0.1:6379/0"
 # redis_key = "rtpflux:state"
@@ -197,6 +198,11 @@ ledger_quota = 100000                        # operation keys kept per tenant
   its media, media from any other source is dropped, so a third party
   cannot inject audio into a call. The cost: a phone whose NAT mapping changes mid-call is not
   followed. See [NAT and latching](media.md#nat-and-latching).
+- `require_fd_limit = true` stops the relay at start when its open-file
+  limit, raised to the hard limit, is below four sockets per session of
+  `max` plus the descriptors it keeps for everything else (a sixteenth
+  of the limit, 256 to 4,096). By default it only warns, and media past
+  the limit is refused with `exhausted` while calls are live.
 - `max` is the most calls (dialogs) at once: an offer for a new call
   beyond it is refused with `session limit reached`; re-offers of
   existing calls always pass.
