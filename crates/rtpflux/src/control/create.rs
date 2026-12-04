@@ -403,7 +403,10 @@ impl Control {
         let Ok(Value::Dict(od)) = decode(&offer) else {
             return Err(Error::Request(RequestError::TooLarge));
         };
-        let n = self.offer(&od)?;
+        self.hidden_answerer = true;
+        let offered = self.offer(&od);
+        self.hidden_answerer = false;
+        let n = offered?;
         let hidden = crate::publish::mirror_answer(&self.sdp_buf[..n]);
         // The hidden side's answer: its address taken as written, nothing
         // learned.

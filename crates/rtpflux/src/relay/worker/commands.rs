@@ -155,9 +155,10 @@ impl Worker {
                 log::error!("media worker {}: slot {slot} outside the shard", self.index);
                 continue;
             }
-            if !self.uring_arm(slot, leg.socket.as_fd())
+            if let Some(socket) = &leg.socket
+                && !self.uring_arm(slot, socket.as_fd())
                 && let Err(e) = self.epoll.add(
-                    leg.socket.as_fd(),
+                    socket.as_fd(),
                     EpollEvent::new(EpollFlags::EPOLLIN, u64::from(slot.get())),
                 )
             {
@@ -206,7 +207,7 @@ impl Worker {
                 .and_then(crate::relay::transcode::Transcoder::new);
             self.set_repack(slot, leg.media.repack);
             self.oneway[slot] = leg.media.unidirectional;
-            self.sockets[slot] = Some(leg.socket);
+            self.sockets[slot] = leg.socket;
         }
         self.calls.insert(
             call,

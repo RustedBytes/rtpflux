@@ -141,6 +141,9 @@ fn starts_serves_and_stops_saving_its_calls() {
         "{page}"
     );
     assert!(page.contains("rtpflux_sessions 1"), "{page}");
+    // An ng call binds both sides: 4 sockets, within a budget.
+    assert!(page.contains("\nrtpflux_media_sockets 4\n"), "{page}");
+    assert!(page.contains("\nrtpflux_media_socket_budget "), "{page}");
 
     daemon.stop();
     let saved = std::fs::read_to_string(&state).unwrap();

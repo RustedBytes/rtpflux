@@ -1768,3 +1768,88 @@ fn fragmented_and_oversized_frames() {
     daemon.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The relay's `/metrics` page.
+fn metrics(daemon: &Daemon) -> String {
+    use std::io::{Read, Write};
+    let mut http = std::net::TcpStream::connect(daemon.metrics_addrs()[0]).unwrap();
+    write!(http, "GET /metrics HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    let mut page = String::new();
+    http.read_to_string(&mut page).unwrap();
+    page
+}
+
+/// Wait until the metrics page has `line` (up to 3 s).
+fn until_metric(daemon: &Daemon, line: &str) {
+    let end = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let page = metrics(daemon);
+        if page.lines().any(|l| l == line) {
+            return;
+        }
+        assert!(std::time::Instant::now() < end, "no {line:?} in {page}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// An endpoint binds only the side its peer reaches: the relay's hidden
+/// side has ports but no sockets, so a bridged pair holds four sockets,
+/// not eight, and still relays both ways.
+#[test]
+fn endpoints_bind_only_the_side_their_peer_reaches() {
+    let dir = temp_dir("sockets");
+    let (daemon, sock) = relay_with(&dir, 54_300, 1, "[metrics]\nlisten = [\"127.0.0.1:0\"]");
+    let mut api = Client::connect(&sock).unwrap();
+    let (caller, callee) = (endpoint(), endpoint());
+    // One from the caller's offer, one from the relay's offer.
+    let a = api
+        .call(
+            "endpoint.create",
+            json!({"remote_sdp": sdp(&caller, 1, "sendrecv"), "options": opts()}),
+        )
+        .unwrap();
+    let b = api
+        .call("endpoint.create", json!({"codecs": ["PCMU"]}))
+        .unwrap();
+    api.call(
+        "endpoint.apply_answer",
+        json!({"endpoint_id": b["endpoint_id"], "sdp": sdp(&callee, 1, "sendrecv"), "options": opts()}),
+    )
+    .unwrap();
+    until_metric(&daemon, "rtpflux_media_sockets 4");
+    let page = metrics(&daemon);
+    assert!(
+        page.lines()
+            .any(|l| l.starts_with("rtpflux_media_socket_budget ")
+                && l != "rtpflux_media_socket_budget 0"),
+        "a budget is set: {page}"
+    );
+    api.call(
+        "bridge.attach",
+        json!({"endpoint_id": a["endpoint_id"], "peer_endpoint_id": b["endpoint_id"]}),
+    )
+    .unwrap();
+    let (for_caller, for_callee) = (
+        relay_addr(a["sdp"].as_str().unwrap()),
+        relay_addr(b["sdp"].as_str().unwrap()),
+    );
+    caller
+        .send_to(&rtp(0, 1, 0, false, &[0xff; 160]), for_caller)
+        .unwrap();
+    assert!(receives(&callee), "the callee hears the caller");
+    callee
+        .send_to(&rtp(0, 1, 0, false, &[0xff; 160]), for_callee)
+        .unwrap();
+    assert!(receives(&caller), "the caller hears the callee");
+    for ep in [&a, &b] {
+        api.call(
+            "endpoint.destroy",
+            json!({"endpoint_id": ep["endpoint_id"]}),
+        )
+        .unwrap();
+    }
+    until_metric(&daemon, "rtpflux_media_sockets 0");
+    drop(api);
+    daemon.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

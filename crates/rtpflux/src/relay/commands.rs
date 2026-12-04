@@ -420,7 +420,7 @@ impl Relay {
     pub fn totals(&mut self) -> Totals {
         self.reap();
         let mut t = Totals {
-            active_calls: self.calls.len().saturating_sub(self.ending_calls),
+            active_calls: self.calls.len().saturating_sub(self.counts.ending),
             ..Totals::default()
         };
         for s in &self.shards {

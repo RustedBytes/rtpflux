@@ -124,7 +124,7 @@ are:
 | `not_found` | No such endpoint, mixer or stream; or it was destroyed (the message says which, with its generation) |
 | `conflict` | The wrong generation or revision, a renegotiation already pending, an answer to an endpoint already answered, … |
 | `unsupported` | An operation, option, codec or capability the relay does not have |
-| `exhausted` | No free ports, the session or endpoint limit is reached, or the relay is busy (its queue of requests is full). Nothing was run |
+| `exhausted` | No free ports or file descriptors for media sockets, the session or endpoint limit is reached, or the relay is busy (its queue of requests is full). Nothing was run |
 | `timeout` | The deadline has passed; or the relay took the request but did not reply within 5 s (a durable reply waits for the disk). The operation may have been applied: check (`operation.query` with its key, or the resources) before acting again |
 | `unauthorized` | Another tenant's resource |
 | `invalid` | A malformed request or SDP |

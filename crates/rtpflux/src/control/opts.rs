@@ -213,6 +213,10 @@ pub(super) enum MuxPolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub(super) struct Opts {
+    /// Whether each side (offerer's, answerer's) gets sockets: not a
+    /// created party's hidden side ([`super::create`]), which is never
+    /// advertised. Set by the relay itself, never from a request.
+    pub(super) bound: [bool; 2],
     pub(super) trust_address: bool,
     pub(super) strict_source: bool,
     /// `media-handover`: a new source can take a learned address over.
@@ -963,6 +967,7 @@ pub(super) fn opts(d: &Dict<'_>) -> Result<Opts, Error> {
         }
     };
     Ok(Opts {
+        bound: [true, true],
         sdes: sdes_opts(d),
         dtls: dtls_opt(d)?,
         dtls_reverse: dtls_reverse(d)?,

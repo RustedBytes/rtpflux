@@ -793,6 +793,7 @@ impl Control {
         &mut self,
         m: &state::SavedMedia,
         shared: &[MediaState],
+        [bound_a, bound_b]: [bool; 2],
     ) -> Result<(MediaState, bool), Error> {
         let bad = || Error::State(StateError::UnreadableEntry);
         let (a_side, b_side) = (m.a.side().ok_or_else(bad)?, m.b.side().ok_or_else(bad)?);
@@ -817,7 +818,7 @@ impl Control {
             None if m.flipped => {
                 let p = self
                     .relay
-                    .restore_call(b_side, a_side, m.port_b, m.port_a)
+                    .restore_call_bound(b_side, a_side, (m.port_b, m.port_a), [bound_b, bound_a])
                     .map_err(Error::Relay)?;
                 CallPorts {
                     a: p.b,
@@ -827,7 +828,7 @@ impl Control {
             }
             None => self
                 .relay
-                .restore_call(a_side, b_side, m.port_a, m.port_b)
+                .restore_call_bound(a_side, b_side, (m.port_a, m.port_b), [bound_a, bound_b])
                 .map_err(Error::Relay)?,
         };
         let mut st = MediaState::restored(ports, m, &a_side, &b_side);
@@ -847,6 +848,12 @@ impl Control {
     ) -> Result<(SessionKey, Session), Error> {
         let bad = || Error::State(StateError::UnreadableEntry);
         let (key, to_tag) = saved_tags(s).ok_or_else(bad)?;
+        // A created party's hidden side (the offerer's or the answerer's):
+        // restored without sockets, as it was made.
+        let bound = [
+            !super::create::is_creator(&key.1),
+            !to_tag.as_deref().is_some_and(super::create::is_creator),
+        ];
         if s.dir.iter().any(|&i| i >= self.interfaces.len()) {
             return Err(Error::State(StateError::GoneInterface));
         }
@@ -873,7 +880,7 @@ impl Control {
                 fresh.push(false);
                 continue;
             };
-            match self.restored_section(m, shared) {
+            match self.restored_section(m, shared, bound) {
                 Ok((st, made_here)) => {
                     states.push(Some(st));
                     fresh.push(made_here);

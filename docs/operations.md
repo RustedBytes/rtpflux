@@ -68,6 +68,8 @@ rtpflux_ng_requests_total{command="answer"} 1
 | `rtpflux_redis_failing` | gauge | 1 while writing to Redis fails |
 | `rtpflux_sessions` | gauge | Dialogs with relayed media |
 | `rtpflux_calls` | gauge | Relayed media sections (a dialog with audio and video counts 2) |
+| `rtpflux_media_sockets` | gauge | Media sockets (file descriptors) bound for calls |
+| `rtpflux_media_socket_budget` | gauge | Media sockets allowed before new media is refused: the open-file limit less a reserve (0: no limit) |
 | `rtpflux_workers` | gauge | Media worker threads |
 | `rtpflux_ng_requests_total{command=…}` | counter | ng requests by command (`other` for unknown commands) |
 | `rtpflux_native_endpoints`, `rtpflux_native_bridged_endpoints` | gauge | Endpoints of the [native API](native-api.md), and those bridged |
@@ -220,8 +222,8 @@ What it sets up:
 - Runs as an unprivileged dynamic user, with a read-only system, private
   `/tmp` and no access to home directories.
 - Keeps state in `/var/lib/rtpflux` (use that for `state_file`).
-- Raises the open-file limit. Every call holds four sockets, and the usual
-  default of 1,024 would cap the relay at about 250 calls.
+- Raises the open-file limit. Every call holds up to four sockets, and
+  the usual default of 1,024 would cap the relay at about 250 calls.
 - Grants only the capabilities the XDP fast path needs (`CAP_BPF`,
   `CAP_NET_ADMIN`, `CAP_PERFMON`). Remove them if you do not use XDP.
 - Restarts the relay if it fails.
@@ -234,7 +236,16 @@ drop-in (`systemctl edit rtpflux`).
 
 - **Ports:** two RTP/RTCP pairs per media section. An audio-and-video
   call uses four pairs.
-- **File descriptors:** four sockets per media section.
+- **File descriptors:** four sockets per media section of an ng call. A
+  native endpoint (or a party made by `create` / `create from offer`)
+  binds only the side its peer reaches: two sockets per section, so a
+  B2BUA call of two bridged endpoints holds four. Its hidden side still
+  takes its ports. The relay keeps a sixteenth of the open-file limit
+  (256 to 4,096) for everything else: API connections, the state and
+  ledger files, recordings. New media past the rest is refused with
+  `exhausted` (native API) or `no free file descriptors for media
+  sockets` (ng), and passes when calls end. Watch
+  `rtpflux_media_sockets` against `rtpflux_media_socket_budget`.
 - **CPU:** in the benchmark, four worker threads relayed 200,000 plain
   RTP packets per second (2,000 G.711 calls) using about three CPUs. See
   [Benchmarks](benchmarks.md). SRTP adds a little; Opus transcoding costs
