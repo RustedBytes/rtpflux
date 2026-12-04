@@ -587,6 +587,12 @@ again with the same tags offers the same ports again.
 with its tag) ends its media. A created party, answered or not, is kept
 across a restart of the relay.
 
+The relay's hidden side of a created party has the tag
+`rtpflux-create:` followed by the party's tag, and binds no sockets.
+That prefix is reserved: `create` and `create from offer` refuse it as a
+party's tag, and an `offer` or `answer` may carry it only in the dialog
+of the party it names.
+
 ### `create from offer`
 
 rtpflux's own command (rtpengine has none like it): the other direction of

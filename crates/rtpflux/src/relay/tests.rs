@@ -161,12 +161,16 @@ fn a_settled_call_is_offloaded_counted_and_taken_back() {
 
 #[test]
 fn errors_and_credentials_print_safely() {
-    let cases: [(RelayError, &str); 6] = [
+    let cases: [(RelayError, &str); 7] = [
         (
             RelayError::UnknownInterface(InterfaceId::new(3)),
             "no interface with index 3",
         ),
         (RelayError::PortsExhausted, "no free media ports"),
+        (
+            RelayError::DescriptorsExhausted,
+            "no free file descriptors for media sockets",
+        ),
         (RelayError::Busy, "worker queue full"),
         (std::io::Error::other("disk on fire").into(), "disk on fire"),
         (nix::Error::EAGAIN.into(), "EAGAIN: Try again"),
@@ -702,4 +706,67 @@ fn calls_connected_across_workers_are_offloaded() {
     until("the flows removed", || {
         table.0.lock().unwrap().flows.is_empty()
     });
+}
+
+#[test]
+fn a_side_never_bound_has_ports_but_no_sockets_and_the_budget_holds() {
+    let table = Table::default();
+    let mut r = relay(&table);
+    let peer = endpoint();
+    let hidden = Side {
+        rtp: None,
+        ..side(peer.local_addr().unwrap())
+    };
+    let one = r
+        .create_call_bound(
+            side(peer.local_addr().unwrap()),
+            hidden,
+            None,
+            [true, false],
+        )
+        .unwrap();
+    assert_eq!(r.sockets(), (2, None), "two sockets, side A's");
+    assert!(UdpSocket::bind(one.a).is_err(), "side A's port is bound");
+    assert!(UdpSocket::bind(one.b).is_ok(), "side B's is not");
+    // Past the budget: refused, and the ports are not lost.
+    r.set_socket_budget(Some(4));
+    let both = || side(peer.local_addr().unwrap());
+    assert!(matches!(
+        r.create_call(both(), both()),
+        Err(RelayError::DescriptorsExhausted)
+    ));
+    let two = r
+        .create_call_bound(both(), hidden, None, [true, false])
+        .unwrap();
+    assert_eq!(r.sockets(), (4, Some(4)));
+    assert!(matches!(
+        r.create_call_bound(both(), hidden, None, [true, false]),
+        Err(RelayError::DescriptorsExhausted)
+    ));
+    // Ended calls give their sockets back.
+    assert!(r.delete_call(one.id).unwrap());
+    assert!(r.delete_call(two.id).unwrap());
+    until("the sockets given back", || {
+        r.take_ended();
+        r.sockets().0 == 0
+    });
+    let again = r.create_call(both(), both()).unwrap();
+    assert_eq!(r.sockets(), (4, Some(4)));
+    // A restored call binds only what it bound before.
+    assert!(r.delete_call(again.id).unwrap());
+    until("the sockets given back", || {
+        r.take_ended();
+        r.sockets().0 == 0
+    });
+    let restored = r
+        .restore_call_bound(
+            both(),
+            hidden,
+            (again.a.port(), again.b.port()),
+            [false, true],
+        )
+        .unwrap();
+    assert_eq!(restored.a.port(), again.a.port());
+    assert_eq!(r.sockets().0, 2);
+    assert!(UdpSocket::bind(restored.a).is_ok(), "side A's is not bound");
 }

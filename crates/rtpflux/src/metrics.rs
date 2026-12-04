@@ -62,6 +62,10 @@ pub struct ControlStats {
     pub sessions: AtomicU64,
     /// Relay calls (one per relayed media section).
     pub calls: AtomicU64,
+    /// Media sockets bound for calls, and how many may be (0: no budget;
+    /// `Relay::set_socket_budget`).
+    pub media_sockets: AtomicU64,
+    pub media_socket_budget: AtomicU64,
     /// State file writes, and the ones that failed.
     pub state_writes: AtomicU64,
     pub state_write_failures: AtomicU64,
@@ -204,7 +208,7 @@ type ControlMetric = (
     fn(&ControlStats) -> &AtomicU64,
 );
 
-const CONTROL_METRICS: [ControlMetric; 18] = [
+const CONTROL_METRICS: [ControlMetric; 20] = [
     (
         "rtpflux_native_endpoints",
         "native",
@@ -253,6 +257,20 @@ const CONTROL_METRICS: [ControlMetric; 18] = [
         false,
         "Relay calls (relayed media sections).",
         |c| &c.calls,
+    ),
+    (
+        "rtpflux_media_sockets",
+        "relay",
+        false,
+        "Media sockets (file descriptors) bound for calls.",
+        |c| &c.media_sockets,
+    ),
+    (
+        "rtpflux_media_socket_budget",
+        "relay",
+        false,
+        "Media sockets the relay allows before refusing new media (0: no budget).",
+        |c| &c.media_socket_budget,
     ),
     (
         "rtpflux_connections",

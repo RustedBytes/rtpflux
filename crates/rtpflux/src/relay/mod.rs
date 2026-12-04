@@ -72,8 +72,22 @@ struct CallEntry {
     shard: usize,
     port_a: u16,
     port_b: u16,
+    /// Sockets bound for it (4, or 2 with a side never bound).
+    sockets: usize,
     /// A delete was requested and the worker has not confirmed it yet.
     ending: bool,
+}
+
+/// What the relay counts as calls come and go, so that nothing has to
+/// read them all.
+#[derive(Default)]
+struct Counts {
+    /// How many of the calls are `ending`.
+    ending: usize,
+    /// Media sockets bound for live calls, and how many may be
+    /// ([`Relay::set_socket_budget`]; none: no limit but the system's).
+    sockets: usize,
+    socket_budget: Option<usize>,
 }
 
 struct Shard {
@@ -104,9 +118,7 @@ pub struct Relay {
     ended: Vec<CallId>,
     /// Deletes a full worker queue refused, to send again.
     unsent_deletes: Vec<CallId>,
-    /// How many of `calls` are `ending` (so the live ones are counted
-    /// without reading them all).
-    ending_calls: usize,
+    counts: Counts,
     offload: Option<(Sender<OffloadMsg>, JoinHandle<()>)>,
     identity: crate::dtls::Identity,
     /// The recording conversion thread and its queue.
@@ -402,7 +414,7 @@ impl Relay {
             silent_timeout_ms: config.sessions.silent_timeout.saturating_mul(1000),
             ended: Vec::new(),
             unsent_deletes: Vec::new(),
-            ending_calls: 0,
+            counts: Counts::default(),
             offload,
             identity,
             converter: Some((jobs, converter)),
@@ -421,8 +433,9 @@ impl Relay {
         while let Ok(Event::Closed { call, timed_out }) = self.events.try_recv() {
             if let Some(c) = self.calls.remove(&call) {
                 if c.ending {
-                    self.ending_calls = self.ending_calls.saturating_sub(1);
+                    self.counts.ending = self.counts.ending.saturating_sub(1);
                 }
+                self.counts.sockets = self.counts.sockets.saturating_sub(c.sockets);
                 let alloc = &mut self.shards[c.shard].alloc;
                 alloc.free(c.port_a);
                 alloc.free(c.port_b);
@@ -432,6 +445,22 @@ impl Relay {
                 }
             }
         }
+    }
+
+    /// At most `budget` media sockets for calls (none: no limit but the
+    /// system's). The rest of the open-file limit stays for everything
+    /// else: the control and native API connections, the state and ledger
+    /// files, recordings. A call past it is refused with
+    /// [`RelayError::DescriptorsExhausted`].
+    pub fn set_socket_budget(&mut self, budget: Option<usize>) {
+        self.counts.socket_budget = budget;
+    }
+
+    /// The media sockets bound for calls (those the workers closed
+    /// given back first), and the budget.
+    pub fn sockets(&mut self) -> (usize, Option<usize>) {
+        self.reap();
+        (self.counts.sockets, self.counts.socket_budget)
     }
 
     /// The `a=fingerprint` value of the relay's DTLS certificate.

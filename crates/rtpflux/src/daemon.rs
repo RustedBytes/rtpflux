@@ -273,10 +273,10 @@ pub fn preflight(cli: &Cli, out: &mut dyn Write, err: &mut dyn Write) -> Preflig
     Preflight::Run(Box::new(config))
 }
 
-/// Raise the open-file limit to its hard limit: every call holds four
-/// sockets, so the common default soft limit (1024) caps a relay at about
-/// 250 calls. Returns a warning when even the hard limit is below what
-/// `sessions.max` needs.
+/// Raise the open-file limit to its hard limit: a session holds up to four
+/// sockets (a native endpoint two), so the common default soft limit
+/// (1024) caps a relay at about 250 calls. Returns a warning when even the
+/// hard limit is below what `sessions.max` needs.
 #[must_use]
 pub fn raise_fd_limit(sessions: usize) -> Option<String> {
     use nix::sys::resource::{Resource, getrlimit, setrlimit};
@@ -292,16 +292,37 @@ pub fn raise_fd_limit(sessions: usize) -> Option<String> {
     fd_shortfall(limit, sessions)
 }
 
-/// The warning when `limit` open files cannot serve `sessions` calls.
+/// The warning when `limit` open files cannot serve `sessions` calls: 4
+/// sockets each, on top of the [`socket_reserve`].
 fn fd_shortfall(limit: u64, sessions: usize) -> Option<String> {
     let needed = u64::try_from(sessions.saturating_mul(4))
         .unwrap_or(u64::MAX)
-        .saturating_add(64);
+        .saturating_add(socket_reserve(limit));
     (limit < needed).then(|| {
         format!(
-            "open-file limit {limit} is below the {needed} that sessions.max = {sessions} needs (4 sockets per call); raise LimitNOFILE / ulimit -n"
+            "open-file limit {limit} is below the {needed} that sessions.max = {sessions} may need (up to 4 sockets per session, 2 per native endpoint, and {} for everything else); raise LimitNOFILE / ulimit -n",
+            socket_reserve(limit)
         )
     })
+}
+
+/// File descriptors kept from media sockets for everything else (API
+/// connections, the state and ledger files, recordings, the web UI) out of
+/// an open-file limit of `limit`: a sixteenth, at least 256 and at most
+/// 4096.
+fn socket_reserve(limit: u64) -> u64 {
+    (limit / 16).clamp(256, 4096)
+}
+
+/// How many media sockets the relay may bind ([`Relay::set_socket_budget`]):
+/// the open-file limit less [`socket_reserve`], so that running out of
+/// descriptors refuses new media with a retryable error and leaves the
+/// rest working; none when the limit is unlimited or unknown.
+fn socket_budget() -> Option<usize> {
+    use nix::sys::resource::{RLIM_INFINITY, Resource, getrlimit};
+    let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).ok()?;
+    (soft != RLIM_INFINITY)
+        .then(|| usize::try_from(soft.saturating_sub(socket_reserve(soft))).unwrap_or(usize::MAX))
 }
 
 /// Why the daemon cannot start.
@@ -652,7 +673,12 @@ impl Daemon {
                 i.advertised()
             );
         }
-        let relay = Relay::start(config).map_err(StartError::Relay)?;
+        let mut relay = Relay::start(config).map_err(StartError::Relay)?;
+        let budget = socket_budget();
+        if let Some(b) = budget {
+            log::info!("relay: up to {b} media sockets (the open-file limit less a reserve)");
+        }
+        relay.set_socket_budget(budget);
         let sockets = bind_control(&config.control.listen)?;
         let control_addrs: Vec<SocketAddr> =
             sockets.iter().filter_map(|s| s.local_addr().ok()).collect();
@@ -901,10 +927,19 @@ mod tests {
         assert_eq!(fd_shortfall(1_000_000, 100), None);
         let w = fd_shortfall(1024, 5000).unwrap();
         assert!(
-            w.contains("20064") && w.contains("sessions.max = 5000"),
+            w.contains("20256") && w.contains("sessions.max = 5000"),
             "{w}"
         );
         assert_eq!(raise_fd_limit(1), None, "a handful of calls always fits");
+    }
+
+    #[test]
+    fn a_reserve_is_kept_from_media_sockets() {
+        assert_eq!(socket_reserve(1024), 256);
+        assert_eq!(socket_reserve(20_000), 1250);
+        assert_eq!(socket_reserve(65_536), 4096);
+        assert_eq!(socket_reserve(1_048_576), 4096);
+        assert!(socket_budget().is_some_and(|b| b > 0));
     }
 
     #[test]

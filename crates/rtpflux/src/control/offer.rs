@@ -361,6 +361,14 @@ impl Control {
         Ok((opt, dir, (media, count)))
     }
 
+    /// Which sides of an offer from `from_tag` to `to_tag` get sockets: a
+    /// created party's hidden side needs none. It offers (`create`), or
+    /// answers (`create from offer`).
+    fn bound_sides(&self, from_tag: &[u8], to_tag: Option<&[u8]>) -> [bool; 2] {
+        let hidden_b = self.hidden_answerer || to_tag.is_some_and(super::create::is_creator);
+        [!super::create::is_creator(from_tag), !hidden_b]
+    }
+
     pub(super) fn offer(&mut self, req: &Dict<'_>) -> Result<usize, Error> {
         let key = self.branch_of_offer(
             (
@@ -378,7 +386,8 @@ impl Control {
         let folded = accept_legacy.then(|| super::legacy::fold_offer(sdp));
         let legacy_a = folded.as_ref().map_or_else(Vec::new, |(_, p)| p.clone());
         let sdp: &[u8] = folded.as_ref().map_or(sdp, |(s, _)| s);
-        let (opt, dir, (media, count)) = self.read_offer(req, sdp)?;
+        let (mut opt, dir, (media, count)) = self.read_offer(req, sdp)?;
+        opt.bound = self.bound_sides(&key.1, req.get_bytes(b"to-tag"));
         let selections = select_formats(sdp, &media[..count], &opt, &CodecNames::of(req))?;
         // Passed through, BUNDLE is the endpoints' own business.
         let (members, primary) = if opt.ice_passthrough.is_some() {
@@ -1053,7 +1062,7 @@ impl Control {
         };
         let ports = self
             .relay
-            .create_call_near(a_side, b_side, shared.map(|(_, id)| id))
+            .create_call_bound(a_side, b_side, shared.map(|(_, id)| id), opt.bound)
             .map_err(Error::from)?;
         // A's ICE, for the relay's agent towards it (a bundled member's is
         // the first member's).

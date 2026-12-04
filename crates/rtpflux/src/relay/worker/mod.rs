@@ -88,10 +88,12 @@ const MAX_ROUNDS: usize = 8;
 /// How often idle calls are looked for.
 const SWEEP_MS: u64 = 1_000;
 
-/// A leg to install: its socket, latch and partner slot.
+/// A leg to install: its socket, latch and partner slot. A leg with no
+/// socket (a side never advertised, [`super::Relay::create_call_bound`])
+/// receives nothing, and what is sent from it is dropped.
 pub(super) struct LegInit {
     pub slot: Slot,
-    pub socket: UdpSocket,
+    pub socket: Option<UdpSocket>,
     pub latch: Latch,
     pub partner: Slot,
     pub media: Media,

@@ -4,6 +4,17 @@
 use super::*;
 use rtpflux_core::relay::Slot;
 
+/// A side's RTP and RTCP sockets (none for a side never bound).
+pub(super) type Pair = (Option<UdpSocket>, Option<UdpSocket>);
+
+/// A pair taken: its port and its sockets.
+type Taken = (u16, Pair);
+
+/// The sockets a call binds: two per bound side.
+fn sockets_of(bound: [bool; 2]) -> usize {
+    bound.iter().filter(|&&b| b).count() * 2
+}
+
 impl Relay {
     pub(super) fn bind_pair(ip: IpAddr, port: u16) -> std::io::Result<(UdpSocket, UdpSocket)> {
         let rtp = UdpSocket::bind((ip, port))?;
@@ -13,31 +24,52 @@ impl Relay {
         Ok((rtp, rtcp))
     }
 
-    /// Allocate and bind a pair in `shard`, skipping ports something else
-    /// holds.
+    /// Bind a pair, or (`bind` false) none: the side is never advertised,
+    /// so nothing can reach its ports.
+    fn bind_pair_if(ip: IpAddr, port: u16, bind: bool) -> Result<Pair, RelayError> {
+        if !bind {
+            return Ok((None, None));
+        }
+        let (rtp, rtcp) = Self::bind_pair(ip, port).map_err(RelayError::from_bind)?;
+        Ok((Some(rtp), Some(rtcp)))
+    }
+
+    /// Allocate a pair in `shard` and bind it (unless `bind` is false),
+    /// skipping ports something else holds.
     pub(super) fn take_pair(
         &mut self,
         shard: usize,
         ip: IpAddr,
-    ) -> Result<(u16, UdpSocket, UdpSocket), RelayError> {
+        bind: bool,
+    ) -> Result<(u16, Pair), RelayError> {
         for _ in 0..16 {
             let port = self.shards[shard]
                 .alloc
                 .alloc()
                 .ok_or(RelayError::PortsExhausted)?;
-            match Self::bind_pair(ip, port) {
-                Ok((rtp, rtcp)) => return Ok((port, rtp, rtcp)),
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            match Self::bind_pair_if(ip, port, bind) {
+                Ok(pair) => return Ok((port, pair)),
+                Err(RelayError::Io(e)) if e.kind() == std::io::ErrorKind::AddrInUse => {
                     log::warn!("port {port} on {ip} is in use outside rtpflux; skipping it");
                     // Keep it marked as allocated so it is not retried.
                 }
                 Err(e) => {
                     self.shards[shard].alloc.free(port);
-                    return Err(e.into());
+                    return Err(e);
                 }
             }
         }
         Err(RelayError::PortsExhausted)
+    }
+
+    /// Room in the socket budget for `n` more sockets.
+    fn sockets_fit(&self, n: usize) -> Result<(), RelayError> {
+        match self.counts.socket_budget {
+            Some(budget) if self.counts.sockets + n > budget => {
+                Err(RelayError::DescriptorsExhausted)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Create a call between sides `a` and `b`.
@@ -50,8 +82,8 @@ impl Relay {
         self.create_call_near(a, b, None)
     }
 
-    /// Create a call on the same worker as call `near` (the members of a
-    /// BUNDLE group must share one), or on the next worker.
+    /// Create a call on the same worker as call `near`, or on the next
+    /// worker: [`Relay::create_call_bound`] with both sides bound.
     ///
     /// # Errors
     ///
@@ -62,7 +94,28 @@ impl Relay {
         b: Side,
         near: Option<CallId>,
     ) -> Result<CallPorts, RelayError> {
+        self.create_call_bound(a, b, near, [true, true])
+    }
+
+    /// Create a call on the same worker as call `near` (the members of a
+    /// BUNDLE group must share one), or on the next worker. A side whose
+    /// `bound` is false gets its ports but no sockets: one that is never
+    /// advertised (a native endpoint's hidden side), so it saves two file
+    /// descriptors; nothing reaches it and what is sent to it is dropped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Relay::create_call`], and
+    /// [`RelayError::DescriptorsExhausted`] past the socket budget.
+    pub fn create_call_bound(
+        &mut self,
+        a: Side,
+        b: Side,
+        near: Option<CallId>,
+        bound: [bool; 2],
+    ) -> Result<CallPorts, RelayError> {
         self.reap();
+        self.sockets_fit(sockets_of(bound))?;
         let ia = self
             .interfaces
             .get(a.interface.get())
@@ -87,9 +140,9 @@ impl Relay {
         };
         let mut last = RelayError::PortsExhausted;
         for shard in candidates {
-            match self.take_pairs(shard, ia.address, ib.address) {
-                Ok(((pa, a_rtp, a_rtcp), (pb, b_rtp, b_rtcp))) => {
-                    return self.install(shard, (&a, pa, a_rtp, a_rtcp), (&b, pb, b_rtp, b_rtcp));
+            match self.take_pairs(shard, (ia.address, ib.address), bound) {
+                Ok(((pa, a_pair), (pb, b_pair))) => {
+                    return self.install(shard, (&a, pa, a_pair), (&b, pb, b_pair));
                 }
                 Err(RelayError::PortsExhausted) => last = RelayError::PortsExhausted,
                 Err(e) => return Err(e),
@@ -100,15 +153,14 @@ impl Relay {
 
     /// Two pairs in `shard` (side A's on `ip_a`, side B's on `ip_b`), or
     /// neither.
-    #[allow(clippy::type_complexity)]
     fn take_pairs(
         &mut self,
         shard: usize,
-        ip_a: IpAddr,
-        ip_b: IpAddr,
-    ) -> Result<((u16, UdpSocket, UdpSocket), (u16, UdpSocket, UdpSocket)), RelayError> {
-        let a = self.take_pair(shard, ip_a)?;
-        match self.take_pair(shard, ip_b) {
+        (ip_a, ip_b): (IpAddr, IpAddr),
+        [bind_a, bind_b]: [bool; 2],
+    ) -> Result<(Taken, Taken), RelayError> {
+        let a = self.take_pair(shard, ip_a, bind_a)?;
+        match self.take_pair(shard, ip_b, bind_b) {
             Ok(b) => Ok((a, b)),
             Err(e) => {
                 self.shards[shard].alloc.free(a.0);
@@ -131,7 +183,25 @@ impl Relay {
         port_a: u16,
         port_b: u16,
     ) -> Result<CallPorts, RelayError> {
+        self.restore_call_bound(a, b, (port_a, port_b), [true, true])
+    }
+
+    /// [`Relay::restore_call`], with `bound` as in
+    /// [`Relay::create_call_bound`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Relay::restore_call`], and
+    /// [`RelayError::DescriptorsExhausted`] past the socket budget.
+    pub fn restore_call_bound(
+        &mut self,
+        a: Side,
+        b: Side,
+        (port_a, port_b): (u16, u16),
+        [bind_a, bind_b]: [bool; 2],
+    ) -> Result<CallPorts, RelayError> {
         self.reap();
+        self.sockets_fit(sockets_of([bind_a, bind_b]))?;
         let ia = self
             .interfaces
             .get(a.interface.get())
@@ -154,18 +224,14 @@ impl Relay {
             self.shards[shard].alloc.free(port_a);
             return Err(RelayError::PortsExhausted);
         }
-        let bound = Self::bind_pair(ia.address, port_a)
-            .and_then(|x| Self::bind_pair(ib.address, port_b).map(|y| (x, y)));
+        let bound = Self::bind_pair_if(ia.address, port_a, bind_a)
+            .and_then(|x| Self::bind_pair_if(ib.address, port_b, bind_b).map(|y| (x, y)));
         match bound {
-            Ok(((a_rtp, a_rtcp), (b_rtp, b_rtcp))) => self.install(
-                shard,
-                (&a, port_a, a_rtp, a_rtcp),
-                (&b, port_b, b_rtp, b_rtcp),
-            ),
+            Ok((a_pair, b_pair)) => self.install(shard, (&a, port_a, a_pair), (&b, port_b, b_pair)),
             Err(e) => {
                 self.shards[shard].alloc.free(port_a);
                 self.shards[shard].alloc.free(port_b);
-                Err(e.into())
+                Err(e)
             }
         }
     }
@@ -174,9 +240,13 @@ impl Relay {
     pub(super) fn install(
         &mut self,
         shard: usize,
-        (a, pa, a_rtp, a_rtcp): (&Side, u16, UdpSocket, UdpSocket),
-        (b, pb, b_rtp, b_rtcp): (&Side, u16, UdpSocket, UdpSocket),
+        (a, pa, (a_rtp, a_rtcp)): (&Side, u16, Pair),
+        (b, pb, (b_rtp, b_rtcp)): (&Side, u16, Pair),
     ) -> Result<CallPorts, RelayError> {
+        let sockets = [&a_rtp, &a_rtcp, &b_rtp, &b_rtcp]
+            .iter()
+            .filter(|s| s.is_some())
+            .count();
         let (a, b) = (*a, *b);
         let advertised = |s: &Side| self.interfaces[s.interface.get()].advertised();
         let (adv_a, adv_b) = (advertised(&a), advertised(&b));
@@ -239,9 +309,11 @@ impl Relay {
                 shard,
                 port_a: pa,
                 port_b: pb,
+                sockets,
                 ending: false,
             },
         );
+        self.counts.sockets += sockets;
         // The worker has the call: a failed wake-up only delays it (the
         // worker looks at its queue every 100 ms anyway).
         if let Err(e) = s.wake.write(1) {
@@ -673,7 +745,7 @@ impl Relay {
         };
         let shard = c.shard;
         c.ending = true;
-        self.ending_calls += 1;
+        self.counts.ending += 1;
         // A full queue does not block the control thread: the delete is
         // kept and sent again until it goes through (never dropped, which
         // would leave the call relaying).
@@ -697,8 +769,9 @@ impl Relay {
     fn forget_call(&mut self, id: CallId) {
         if let Some(c) = self.calls.remove(&id) {
             if c.ending {
-                self.ending_calls = self.ending_calls.saturating_sub(1);
+                self.counts.ending = self.counts.ending.saturating_sub(1);
             }
+            self.counts.sockets = self.counts.sockets.saturating_sub(c.sockets);
             let alloc = &mut self.shards[c.shard].alloc;
             alloc.free(c.port_a);
             alloc.free(c.port_b);

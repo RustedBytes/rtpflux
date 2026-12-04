@@ -345,6 +345,11 @@ pub enum RelayError {
     UnknownInterface(InterfaceId),
     /// No free port pair in the chosen shard.
     PortsExhausted,
+    /// No file descriptor for a media socket: the socket budget
+    /// ([`super::Relay::set_socket_budget`]) is spent, or the process or
+    /// system limit was reached. Like [`RelayError::PortsExhausted`], it
+    /// passes when calls end.
+    DescriptorsExhausted,
     /// The worker's command queue is full.
     Busy,
     /// The worker has stopped (its thread ended): nothing it holds can
@@ -367,6 +372,9 @@ impl fmt::Display for RelayError {
         match self {
             RelayError::UnknownInterface(i) => write!(f, "no interface with index {i}"),
             RelayError::PortsExhausted => write!(f, "no free media ports"),
+            RelayError::DescriptorsExhausted => {
+                write!(f, "no free file descriptors for media sockets")
+            }
             RelayError::Busy => write!(f, "worker queue full"),
             RelayError::WorkerGone => write!(f, "media worker stopped"),
             RelayError::Io(e) => write!(f, "{e}"),
@@ -405,6 +413,19 @@ impl<T> From<std::sync::mpsc::TrySendError<T>> for RelayError {
 impl From<std::io::Error> for RelayError {
     fn from(e: std::io::Error) -> Self {
         RelayError::Io(e)
+    }
+}
+
+impl RelayError {
+    /// A socket that could not be bound: out of file descriptors (the
+    /// process's or the system's) is [`RelayError::DescriptorsExhausted`].
+    pub(super) fn from_bind(e: std::io::Error) -> Self {
+        match e.raw_os_error() {
+            Some(code) if code == nix::libc::EMFILE || code == nix::libc::ENFILE => {
+                RelayError::DescriptorsExhausted
+            }
+            _ => RelayError::Io(e),
+        }
     }
 }
 

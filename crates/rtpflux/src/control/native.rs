@@ -229,7 +229,9 @@ impl From<Error> for NativeError {
                 _ => Code::Invalid,
             },
             Error::NotConfigured(_) => Code::Unsupported,
-            Error::Relay(RelayError::PortsExhausted | RelayError::Busy) => Code::Exhausted,
+            Error::Relay(
+                RelayError::PortsExhausted | RelayError::DescriptorsExhausted | RelayError::Busy,
+            ) => Code::Exhausted,
             Error::Relay(_) | Error::State(_) => Code::Internal,
             Error::Missing(_) | Error::Sdp(_) | Error::Io { .. } | Error::Media(_) => Code::Invalid,
         };

@@ -325,6 +325,7 @@ fn unix_now() -> u64 {
 type CacheKey = (Option<std::net::SocketAddr>, Vec<u8>);
 
 /// The control-plane state: the relay and the dialogs it serves.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Control {
     relay: Relay,
     /// When it started (`statistics` reports the uptime).
@@ -419,6 +420,9 @@ pub struct Control {
     /// The relay calls a pending checkpoint has, while an offer is handled:
     /// not ended by it.
     keep_calls: Vec<CallId>,
+    /// The offer being made is a `create from offer`'s: its answerer is
+    /// the hidden side ([`Opts::bound`](opts::Opts)).
+    hidden_answerer: bool,
     /// The parties' labels, per call ([`parties`]).
     labels: parties::Labels,
     /// What the parties were last pruned against, and when
@@ -527,6 +531,7 @@ impl Control {
             labels: tracked::Tracked::default(),
             pruned: None,
             keep_calls: Vec::new(),
+            hidden_answerer: false,
             created_seq: 0,
             generation_seq: 0,
             keep_checkpoint: false,
@@ -781,11 +786,15 @@ impl Control {
         Arc::clone(&self.stats)
     }
 
-    /// Refresh the gauges of what links parties, and copy the Redis
-    /// writer's counts: cheap (counts only), after every request and on
-    /// every periodic pass.
-    fn link_gauges(&self) {
+    /// Refresh the gauges of what links parties and of media sockets, and
+    /// copy the Redis writer's counts: cheap (counts only), after every
+    /// request and on every periodic pass.
+    fn link_gauges(&mut self) {
+        let (sockets, budget) = self.relay.sockets();
         let s = &self.stats;
+        s.media_sockets.store(sockets as u64, Ordering::Relaxed);
+        s.media_socket_budget
+            .store(budget.unwrap_or(0) as u64, Ordering::Relaxed);
         s.connections
             .store(self.connections.len() as u64, Ordering::Relaxed);
         s.copies.store(self.copies.len() as u64, Ordering::Relaxed);
@@ -824,6 +833,9 @@ impl Control {
 
     /// Run one command.
     fn dispatch(&mut self, command: &[u8], body: &Dict<'_>) -> Result<Reply, Error> {
+        if matches!(command, b"offer" | b"answer") {
+            self.reserved_tags(body)?;
+        }
         match command {
             b"ping" => Ok(Reply::Pong),
             b"offer" if list_contains(body, b"flags", b"fragment") => {
