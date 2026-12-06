@@ -10,6 +10,9 @@ pub(super) struct BundleRoute {
     pub(super) by_pt: [Option<Slot>; 128],
     /// SSRCs seen in RTP → the member's A-RTP slot (for RTCP).
     pub(super) by_ssrc: Vec<(u32, Slot)>,
+    /// SSRCs the relay sends on a member → its A-RTP slot: feedback about
+    /// them is the member's, whoever reports it.
+    pub(super) by_out_ssrc: Vec<(u32, Slot)>,
     /// The other members' A-RTP slots (whose `via` is this shared port).
     pub(super) members: Vec<Slot>,
 }
@@ -42,6 +45,39 @@ impl BundleRoute {
         self.by_pt[usize::from(Pt::of_header(packet[1]))]
     }
 
+    /// The member whose media a (decrypted) RTCP packet gives feedback
+    /// about: its first PLI, FIR or NACK (PT 205/206) whose media source is
+    /// an SSRC the relay sends on a member. A browser reports from one of
+    /// its own SSRCs (its microphone's, its camera's, or a receive-only
+    /// one), not from the section the feedback is about, so sorting by
+    /// sender SSRC alone gives a video room slot's PLI to the camera.
+    pub(super) fn feedback_member(&self, packet: &[u8]) -> Option<Slot> {
+        if self.by_out_ssrc.is_empty() {
+            return None;
+        }
+        rtpflux_core::rtcp::compound(packet)?
+            .filter(|p| p.pt == 205 || p.pt == 206)
+            .find_map(|p| {
+                let media = u32::from_be_bytes(*p.body.get(4..)?.first_chunk::<4>()?);
+                self.by_out_ssrc
+                    .iter()
+                    .find(|(s, _)| *s == media)
+                    .map(|&(_, m)| m.rtcp())
+            })
+    }
+
+    /// The relay sends RTP packet `packet` on member `m`: feedback about
+    /// its SSRC is `m`'s.
+    pub(super) fn learn_out(&mut self, packet: &[u8], m: Slot) {
+        let Some(ssrc) = packet.get(8..12) else {
+            return;
+        };
+        let ssrc = u32::from_be_bytes([ssrc[0], ssrc[1], ssrc[2], ssrc[3]]);
+        if !self.by_out_ssrc.iter().any(|(s, _)| *s == ssrc) && self.by_out_ssrc.len() < 64 {
+            self.by_out_ssrc.push((ssrc, m));
+        }
+    }
+
     /// An authenticated RTP packet of member `m`: its SSRC sorts RTCP.
     pub(super) fn learn(&mut self, packet: &[u8], m: Slot) {
         let Some(ssrc) = packet.get(8..12) else {
@@ -68,6 +104,21 @@ pub(super) fn sort(
     }
 }
 
+/// The leg decrypted RTCP `packet`, sorted to `leg`, belongs to: feedback
+/// about media the relay sends on a member of the group at `arrived` (a
+/// video room slot) is that member's, whichever SSRC reports it.
+pub(super) fn feedback_of(
+    routes: &PerSlot<Option<Box<BundleRoute>>>,
+    arrived: Slot,
+    leg: Slot,
+    packet: &[u8],
+) -> Slot {
+    match routes.get(arrived.rtp()).and_then(Option::as_ref) {
+        Some(route) if leg.is_rtcp() => route.feedback_member(packet).unwrap_or(leg),
+        _ => leg,
+    }
+}
+
 impl Worker {
     pub(super) fn bundle(&mut self, primary: CallId, members: &[(CallId, Vec<Pt>)]) {
         let Some(p) = self.calls.get(&primary).map(|c| c.slots[0]) else {
@@ -78,6 +129,7 @@ impl Worker {
         let mut route = BundleRoute {
             by_pt: [None; 128],
             by_ssrc: Vec::new(),
+            by_out_ssrc: Vec::new(),
             members: Vec::new(),
         };
         for (call, pts) in members {
@@ -128,6 +180,7 @@ impl Worker {
                 }
             }
             route.by_ssrc.retain(|&(_, member)| member != slot);
+            route.by_out_ssrc.retain(|&(_, member)| member != slot);
             route.members.retain(|&member| member != slot);
         }
     }
@@ -146,5 +199,46 @@ impl Worker {
                 member.latch = latch;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rtpflux_core::rtp::Ssrc;
+
+    fn route() -> BundleRoute {
+        BundleRoute {
+            by_pt: [None; 128],
+            by_ssrc: Vec::new(),
+            by_out_ssrc: Vec::new(),
+            members: vec![Slot::new(4), Slot::new(8)],
+        }
+    }
+
+    fn rtp(ssrc: u32) -> [u8; 12] {
+        let s = ssrc.to_be_bytes();
+        [0x80, 96, 0, 1, 0, 0, 0, 1, s[0], s[1], s[2], s[3]]
+    }
+
+    #[test]
+    fn a_slots_feedback_goes_to_the_slot_whoever_reports_it() {
+        let camera = Slot::new(4);
+        let slot = Slot::new(8);
+        let mut r = route();
+        // The browser's camera RTP: its RTCP is sorted to the camera.
+        r.learn(&rtp(0x00C0_FFEE), camera);
+        // The relay sends a participant's video on the slot.
+        r.learn_out(&rtp(0x5107), slot);
+        let mut pli = [0u8; 12];
+        rtpflux_core::video::write_pli(Ssrc::new(0x00C0_FFEE), Ssrc::new(0x5107), &mut pli)
+            .unwrap();
+        assert_eq!(r.member(&pli, true, Slot::new(0)), Some(camera.rtcp()));
+        assert_eq!(r.feedback_member(&pli), Some(slot.rtcp()));
+        // Feedback about the camera's own media, or a plain report: not moved.
+        rtpflux_core::video::write_pli(Ssrc::new(0x00C0_FFEE), Ssrc::new(0xAB), &mut pli).unwrap();
+        assert_eq!(r.feedback_member(&pli), None);
+        let rr = [0x80, 201, 0, 1, 0, 0xC0, 0xFF, 0xEE];
+        assert_eq!(r.feedback_member(&rr), None);
     }
 }

@@ -173,6 +173,12 @@ impl Worker {
             }
             _ => out_slot,
         };
+        if let Some(p) = via
+            && !out_slot.is_rtcp()
+            && let Some(route) = self.routes.get_mut(p).and_then(Option::as_mut)
+        {
+            route.learn_out(&self.bufs[at..at + len], out_slot);
+        }
         let buf = &mut self.bufs[at..at + self.packet_buffer];
         let len = match self.crypto.get_mut(crypto_slot).and_then(Option::as_mut) {
             None => Some(len),
@@ -404,6 +410,7 @@ impl Worker {
                     }
                 }
             };
+            let leg = super::bundle::feedback_of(&self.routes, arrived, leg, &buf[..len]);
             if leg != arrived
                 && !leg.is_rtcp()
                 && let Some(route) = self.routes.get_mut(arrived.rtp()).and_then(Option::as_mut)
