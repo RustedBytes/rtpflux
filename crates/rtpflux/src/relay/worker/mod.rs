@@ -148,6 +148,9 @@ pub(super) enum Command {
         call: CallId,
         slot: Slot,
         end: Option<Box<crate::pcm::stream::WorkerEnd>>,
+        /// The SSRC its frames are played under (the one the endpoint's SDP
+        /// declares); `None`: the leg's play stream, or a random one.
+        ssrc: Option<rtpflux_core::rtp::Ssrc>,
     },
     /// The leg of RTP slot `slot` gets a video router's tap (or, `None`,
     /// loses it).

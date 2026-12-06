@@ -3873,7 +3873,14 @@ impl Control {
             })
             .map_err(|why| NativeError::new(Code::Exhausted, why))?;
         let participants = m.participants.len();
-        if !self.relay.pcm_stream(leg, Some(end)).map_err(Error::from)? {
+        // The mix goes out under the SSRC a video room's answer declares
+        // (`video::sdp::audio_ssrc`).
+        let ssrc = crate::video::sdp::audio_ssrc(&ep.id);
+        if !self
+            .relay
+            .pcm_stream_as(leg, Some(end), Some(ssrc))
+            .map_err(Error::from)?
+        {
             if let Some((_, m)) = self.native.mixers.get_mut(&id) {
                 m.remove(&ep.id);
             }

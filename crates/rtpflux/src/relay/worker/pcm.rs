@@ -31,7 +31,13 @@ pub(super) struct PcmLeg {
 
 impl Worker {
     /// Start (`Some`) or stop the stream of RTP slot `slot` (of `call`).
-    pub(super) fn pcm(&mut self, call: CallId, slot: Slot, end: Option<WorkerEnd>) {
+    pub(super) fn pcm(
+        &mut self,
+        call: CallId,
+        slot: Slot,
+        end: Option<WorkerEnd>,
+        ssrc: Option<rtpflux_core::rtp::Ssrc>,
+    ) {
         let Some(c) = self.calls.get(&call) else {
             return;
         };
@@ -59,10 +65,19 @@ impl Worker {
         if self.pcm_legs.get(slot).is_some_and(Option::is_some) {
             self.pcm_slots.push(slot);
             let now = self.now_ms();
-            if let Some(s) = self.play_streams.get_mut(slot)
-                && s.is_none()
-            {
-                *s = Some(random_stream(now));
+            if let Some(s) = self.play_streams.get_mut(slot) {
+                match ssrc {
+                    // The SSRC the endpoint was told: a browser in a BUNDLE
+                    // drops a stream its SDP does not declare.
+                    Some(ssrc) if s.as_ref().is_none_or(|p| p.ssrc != ssrc) => {
+                        let r = random_stream(now);
+                        *s = Some(crate::relay::stream::PlayStream::new(
+                            ssrc, r.seq, r.ts, now,
+                        ));
+                    }
+                    _ if s.is_none() => *s = Some(random_stream(now)),
+                    _ => {}
+                }
             }
         }
         // Copies need the packets: off the kernel fast path.

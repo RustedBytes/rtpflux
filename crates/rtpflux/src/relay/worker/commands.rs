@@ -15,7 +15,12 @@ impl Worker {
             Command::Barrier { reply } => {
                 let _ = reply.try_send(());
             }
-            Command::Pcm { call, slot, end } => self.pcm(call, slot, end.map(|e| *e)),
+            Command::Pcm {
+                call,
+                slot,
+                end,
+                ssrc,
+            } => self.pcm(call, slot, end.map(|e| *e), ssrc),
             Command::Video { slot, tap } => self.video_tap(slot, tap),
             Command::Echo { slots, modes } => self.echo(slots, modes),
             Command::SecureDtmf {

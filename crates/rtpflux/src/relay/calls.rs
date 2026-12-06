@@ -573,6 +573,21 @@ impl Relay {
         x: (CallId, CallLeg),
         end: Option<crate::pcm::stream::WorkerEnd>,
     ) -> Result<bool, RelayError> {
+        self.pcm_stream_as(x, end, None)
+    }
+
+    /// [`Self::pcm_stream`], its frames played under `ssrc` (the one the
+    /// endpoint's SDP declares) rather than the leg's own play stream's.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayError`] when the worker cannot be told.
+    pub fn pcm_stream_as(
+        &mut self,
+        x: (CallId, CallLeg),
+        end: Option<crate::pcm::stream::WorkerEnd>,
+        ssrc: Option<rtpflux_core::rtp::Ssrc>,
+    ) -> Result<bool, RelayError> {
         self.reap();
         let Some(c) = self.calls.get(&x.0).filter(|c| !c.ending) else {
             return Ok(false);
@@ -589,6 +604,7 @@ impl Relay {
                 call: x.0,
                 slot,
                 end: end.map(Box::new),
+                ssrc,
             })
             .map_err(RelayError::from)?;
         s.wake.write(1)?;

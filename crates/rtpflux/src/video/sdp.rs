@@ -41,6 +41,16 @@ pub fn slot_ssrcs(endpoint: &str, mid: &str) -> (Ssrc, Ssrc) {
     rtpflux_core::video::slot_ssrcs(fnv(&[endpoint.as_bytes(), mid.as_bytes()]))
 }
 
+/// The SSRC the relay plays audio to endpoint `endpoint` under (a
+/// conference mix, a playback, tones), declared in its answer's audio
+/// section.
+#[must_use]
+pub fn audio_ssrc(endpoint: &str) -> Ssrc {
+    let h = fnv(&[endpoint.as_bytes(), b"audio"]);
+    // Never 0 (some stacks take it for "none").
+    Ssrc::new(u32::try_from(h & 0xffff_ffff).unwrap_or(1).max(1))
+}
+
 /// The m-sections of `sdp`: each one's lines (the m-line first).
 fn sections(sdp: &str) -> Vec<Vec<&str>> {
     let mut out: Vec<Vec<&str>> = Vec::new();
@@ -111,8 +121,10 @@ fn sends(lines: &[&str]) -> bool {
 
 /// The relay's answer `sdp` to endpoint `endpoint`, its video sections
 /// kept to VP8 and its RTX, and the slot SSRCs declared in those the
-/// relay sends on. Sections without VP8, rejected ones (port 0) and
-/// anything else stay as they are.
+/// relay sends on; its audio section declares [`audio_ssrc`] (not the
+/// endpoint's own SSRC, copied from its offer: a browser in a BUNDLE drops
+/// a stream it was not told of, so it would hear no mix). Rejected
+/// sections (port 0) and anything else stay as they are.
 #[must_use]
 pub fn answer(sdp: &str, endpoint: &str) -> String {
     let crlf = sdp.contains("\r\n");
@@ -130,7 +142,12 @@ pub fn answer(sdp: &str, endpoint: &str) -> String {
     }
     for s in sections(sdp) {
         let m = s.first().copied().unwrap_or_default();
-        let video = m.starts_with("m=video ") && m.split(' ').nth(1) != Some("0");
+        let open = m.split(' ').nth(1) != Some("0");
+        if m.starts_with("m=audio ") && open {
+            audio_section(&mut out, &s, endpoint, nl);
+            continue;
+        }
+        let video = m.starts_with("m=video ") && open;
         let (Some((vp8, rtx)), true) = (formats(&s), video) else {
             for l in s.iter().filter(|l| !l.is_empty()) {
                 out.push_str(l);
@@ -190,6 +207,24 @@ pub fn answer(sdp: &str, endpoint: &str) -> String {
     out
 }
 
+/// An open audio section of the answer, its SSRC lines the relay's own.
+fn audio_section(out: &mut String, s: &[&str], endpoint: &str, nl: &str) {
+    for l in s.iter().filter(|l| !l.is_empty()) {
+        if l.starts_with("a=ssrc:") || l.starts_with("a=ssrc-group:") || l.starts_with("a=msid:") {
+            continue;
+        }
+        out.push_str(l);
+        out.push_str(nl);
+    }
+    if sends(s) {
+        let ssrc = audio_ssrc(endpoint).get();
+        let (stream, track) = (format!("rtpflux-{endpoint}"), format!("{endpoint}-audio"));
+        let _ = write!(out, "a=msid:{stream} {track}{nl}");
+        let _ = write!(out, "a=ssrc:{ssrc} cname:rtpflux{nl}");
+        let _ = write!(out, "a=ssrc:{ssrc} msid:{stream} {track}{nl}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,6 +275,31 @@ a=rtpmap:97 rtx/90000\r\na=fmtp:97 apt=96\r\na=sendonly\r\n";
         assert_eq!(slot_ssrcs("ep-1", "2"), slot_ssrcs("ep-1", "2"));
         assert_ne!(slot_ssrcs("ep-1", "2"), slot_ssrcs("ep-1", "3"));
         assert_ne!(slot_ssrcs("ep-1", "2"), slot_ssrcs("ep-2", "2"));
+    }
+
+    #[test]
+    fn the_audio_section_declares_the_relays_ssrc() {
+        // The relay's SDP with the browser's own audio SSRC copied from its offer.
+        let sdp = "v=0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0 1\r\n\
+m=audio 4000 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n\
+a=msid:browser track\r\na=ssrc:1838267744 cname:browser\r\na=ssrc:1838267744 msid:browser track\r\n\
+m=video 4000 UDP/TLS/RTP/SAVPF 96\r\na=mid:1\r\na=recvonly\r\na=rtpmap:96 VP8/90000\r\n";
+        let a = answer(sdp, "ep-1");
+        let audio = a.split("m=video").next().unwrap();
+        let ssrc = audio_ssrc("ep-1").get();
+        assert!(
+            !audio.contains("1838267744") && !audio.contains("msid:browser"),
+            "{audio}"
+        );
+        assert!(
+            audio.contains(&format!("a=ssrc:{ssrc} cname:rtpflux\r\n")),
+            "{audio}"
+        );
+        assert!(audio.contains("a=msid:rtpflux-ep-1 ep-1-audio\r\n"));
+        assert!(audio.contains("a=rtpmap:111 opus/48000/2\r\n"));
+        assert_eq!(answer(&a, "ep-1"), a, "applying it again changes nothing");
+        assert_ne!(audio_ssrc("ep-1"), audio_ssrc("ep-2"));
+        assert_ne!(audio_ssrc("ep-1").get(), 0);
     }
 
     #[test]
