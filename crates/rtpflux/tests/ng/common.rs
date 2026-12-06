@@ -189,6 +189,21 @@ pub(crate) fn endpoint() -> UdpSocket {
     s
 }
 
+/// Two sockets on consecutive ports (RTP and RTCP without `rtcp-mux`).
+pub(crate) fn rtp_rtcp_pair() -> (UdpSocket, UdpSocket) {
+    for _ in 0..50 {
+        let rtp = endpoint();
+        let port = rtp.local_addr().unwrap().port();
+        if let Some(next) = port.checked_add(1)
+            && let Ok(rtcp) = UdpSocket::bind(("127.0.0.1", next))
+        {
+            rtcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+            return (rtp, rtcp);
+        }
+    }
+    panic!("no consecutive ports")
+}
+
 // ---------------------------------------------------------------- SRTP
 
 pub(crate) const KEY_A_B64: &str = "4fl6DT4Bi+DWT6MsBt5BOQ7Gda1Jiv7rtpYLOqvm";

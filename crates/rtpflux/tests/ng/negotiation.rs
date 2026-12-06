@@ -240,21 +240,6 @@ fn dtls_active_answers_an_actpass_offerer() {
     assert_eq!(sdp_line(&to_a, "a=setup:"), Some("active"));
 }
 
-/// Two sockets on consecutive ports (RTP and RTCP without `rtcp-mux`).
-fn rtp_rtcp_pair() -> (UdpSocket, UdpSocket) {
-    for _ in 0..50 {
-        let rtp = endpoint();
-        let port = rtp.local_addr().unwrap().port();
-        if let Some(next) = port.checked_add(1)
-            && let Ok(rtcp) = UdpSocket::bind(("127.0.0.1", next))
-        {
-            rtcp.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            return (rtp, rtcp);
-        }
-    }
-    panic!("no consecutive ports")
-}
-
 /// A minimal RTCP receiver report (PT 201) from `ssrc`.
 fn rtcp_rr(ssrc: u8) -> Vec<u8> {
     vec![0x80, 201, 0, 1, 0, 0, 0, ssrc]

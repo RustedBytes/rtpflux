@@ -16,7 +16,10 @@ use std::time::Duration;
 fn bundle_offerer_to_unbundled_answerer() {
     let srv = server(47_400);
     let client = endpoint();
-    let (a, b_audio, b_video) = (endpoint(), endpoint(), endpoint());
+    let (a, b_audio) = (endpoint(), endpoint());
+    // B's video RTCP port (RTP + 1) is held from the start: bound later, a
+    // parallel test could have taken it.
+    let (b_video, b_video_rtcp) = rtp_rtcp_pair();
     let offer_sdp = format!(
         "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\na=group:BUNDLE a v\r\n\
          m=audio {} RTP/AVP 0\r\na=mid:a\r\na=rtcp-mux\r\nm=video 0 RTP/AVP 96\r\na=mid:v\r\na=bundle-only\r\na=rtcp-mux\r\n",
@@ -91,7 +94,7 @@ fn bundle_offerer_to_unbundled_answerer() {
     std::thread::sleep(Duration::from_millis(50));
 
     let shared = SocketAddr::new("127.0.0.1".parse().unwrap(), ports_a[0]);
-    bundled_media(&a, &b_audio, &b_video, shared, &ports_b);
+    bundled_media(&a, &b_audio, &b_video, &b_video_rtcp, shared, &ports_b);
 }
 
 /// Media of `bundle_offerer_to_unbundled_answerer`: A on the shared port,
@@ -100,6 +103,7 @@ fn bundled_media(
     a: &UdpSocket,
     b_audio: &UdpSocket,
     b_video: &UdpSocket,
+    b_video_rtcp: &UdpSocket,
     shared: SocketAddr,
     ports_b: &[u16],
 ) {
@@ -135,14 +139,9 @@ fn bundled_media(
     let (_, from) = a.recv_from(&mut buf).expect("audio to A");
     assert_eq!((buf[1], from), (0, shared));
     // RTCP from A's video source goes to B's video RTCP port.
-    let rtcp_sock =
-        UdpSocket::bind(lo(b_video.local_addr().unwrap().port() + 1)).expect("B's video RTCP port");
-    rtcp_sock
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .unwrap();
     let rr = [0x81, 201, 0, 1, 0, 0, 0, 0xB0];
     a.send_to(&rr, shared).unwrap();
-    let (n, from) = rtcp_sock
+    let (n, from) = b_video_rtcp
         .recv_from(&mut buf)
         .expect("RTCP to B's video RTCP port");
     assert_eq!((&buf[..n], from.port()), (&rr[..], ports_b[1] + 1));
@@ -157,7 +156,10 @@ fn bundled_media(
 fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
     let srv = server(47_500);
     let client = endpoint();
-    let (a, b_audio, b_video) = (endpoint(), endpoint(), endpoint());
+    let (a, b_audio) = (endpoint(), endpoint());
+    // B's video RTCP port (RTP + 1) is held from the start: bound later, a
+    // parallel test could have taken it.
+    let (b_video, b_video_rtcp) = rtp_rtcp_pair();
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
     let bundled = |p: u16| {
         format!(
@@ -179,7 +181,7 @@ fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
     let (ports_a, ports_b) = (m_ports(&to_a), m_ports(&to_b));
     std::thread::sleep(Duration::from_millis(50));
     let shared = SocketAddr::new("127.0.0.1".parse().unwrap(), ports_a[0]);
-    bundled_media(&a, &b_audio, &b_video, shared, &ports_b);
+    bundled_media(&a, &b_audio, &b_video, &b_video_rtcp, shared, &ports_b);
 
     // B re-INVITEs: From is B, To is A.
     let reoffer = ex("u3", b"offer", (b"t", Some(b"f")), &unbundled);
@@ -200,7 +202,7 @@ fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
         "B offered no BUNDLE: {text}"
     );
     std::thread::sleep(Duration::from_millis(50));
-    bundled_media(&a, &b_audio, &b_video, shared, &ports_b);
+    bundled_media(&a, &b_audio, &b_video, &b_video_rtcp, shared, &ports_b);
 
     // A re-INVITEs again: the original roles.
     let to_b = ex("u5", b"offer", (b"f", Some(b"t")), &bundled(port(&a)));
@@ -209,7 +211,7 @@ fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
     assert_eq!(m_ports(&to_a), vec![ports_a[0]; 2]);
     assert!(String::from_utf8_lossy(&to_a).contains("a=group:BUNDLE a v\r\n"));
     std::thread::sleep(Duration::from_millis(50));
-    bundled_media(&a, &b_audio, &b_video, shared, &ports_b);
+    bundled_media(&a, &b_audio, &b_video, &b_video_rtcp, shared, &ports_b);
 
     // B re-offers bundled: refused, the call stays.
     let req = request(
@@ -223,7 +225,7 @@ fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
         ],
     );
     assert_eq!(call(&client, srv.addr, &req).0, "error");
-    bundled_media(&a, &b_audio, &b_video, shared, &ports_b);
+    bundled_media(&a, &b_audio, &b_video, &b_video_rtcp, shared, &ports_b);
     let req = request(
         "u8",
         &[
