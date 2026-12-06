@@ -1121,3 +1121,70 @@ fn forked_branches_get_their_own_media() {
     ));
     assert_eq!(again, for_bob2, "the answered branch's ports");
 }
+
+/// The device that answered a forked INVITE hangs up: its BYE's delete
+/// names its own tag as `from-tag` and the caller's as `to-tag`. That
+/// ends the whole call, as the caller's BYE does: the branch that never
+/// answered (no to-tag) goes too, rather than staying "offered".
+#[test]
+fn the_answerers_delete_ends_the_unanswered_branches() {
+    let srv = server(43_900);
+    let client = endpoint();
+    let send = |cookie: &str, pairs: Vec<(&str, V<'_>)>| {
+        let (r, out, _) = call(&client, srv.addr, &request(cookie, &pairs));
+        assert_eq!(r, "ok", "{}", String::from_utf8_lossy(&out));
+        out
+    };
+    let (alice, bob2) = (endpoint(), endpoint());
+    let offer_sdp = sdp_for(alice.local_addr().unwrap().port());
+    for (cookie, via) in [("1", b"leg0" as &[u8]), ("2", b"leg1")] {
+        send(
+            cookie,
+            vec![
+                ("command", V::S(b"offer")),
+                ("call-id", V::S(b"fork-bye")),
+                ("from-tag", V::S(b"alice")),
+                ("via-branch", V::S(via)),
+                ("flags", V::L(&[b"trust-address"])),
+                ("sdp", V::S(&offer_sdp)),
+            ],
+        );
+    }
+    let answer_sdp = sdp_for(bob2.local_addr().unwrap().port());
+    send(
+        "3",
+        vec![
+            ("command", V::S(b"answer")),
+            ("call-id", V::S(b"fork-bye")),
+            ("from-tag", V::S(b"alice")),
+            ("to-tag", V::S(b"bob2")),
+            ("via-branch", V::S(b"leg1")),
+            ("flags", V::L(&[b"trust-address"])),
+            ("sdp", V::S(&answer_sdp)),
+        ],
+    );
+    // Bob's BYE: From is Bob, To is Alice.
+    send(
+        "4",
+        vec![
+            ("command", V::S(b"delete")),
+            ("call-id", V::S(b"fork-bye")),
+            ("from-tag", V::S(b"bob2")),
+            ("to-tag", V::S(b"alice")),
+        ],
+    );
+    let (result, out, _) = call(
+        &client,
+        srv.addr,
+        &request(
+            "5",
+            &[("command", V::S(b"query")), ("call-id", V::S(b"fork-bye"))],
+        ),
+    );
+    assert_eq!(
+        result,
+        "error",
+        "no branch is left: {}",
+        String::from_utf8_lossy(&out)
+    );
+}

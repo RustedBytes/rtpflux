@@ -1342,13 +1342,24 @@ impl Control {
         // fork that lost must not end the call another fork answered) and
         // the offer's branch. Nothing selected: a warning, or with `fatal`
         // an error.
-        let sel = Selector {
+        let mut sel = Selector {
             call_id: required(d, "call-id")?.to_vec(),
             from_tag: d.get_bytes(b"from-tag").map(<[u8]>::to_vec),
             to_tag: d.get_bytes(b"to-tag").map(<[u8]>::to_vec),
             via: d.get_bytes(b"via-branch").map(<[u8]>::to_vec),
             generations: None,
         };
+        // The answerer's request (its BYE: From is the answerer, To the
+        // offerer) ends what the offerer's would: its tags are put the
+        // offerer's way, so the branches of the offer that never got an
+        // answer (no to-tag) are selected too.
+        if let (Some(from), Some(to)) = (&sel.from_tag, &sel.to_tag)
+            && self.sessions.of_call(&sel.call_id).any(|((_, f), s)| {
+                base_tag(f) == to.as_slice() && s.to_tag.as_deref() == Some(from.as_slice())
+            })
+        {
+            std::mem::swap(&mut sel.from_tag, &mut sel.to_tag);
+        }
         let selected = self
             .sessions
             .of_call(&sel.call_id)
