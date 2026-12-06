@@ -117,9 +117,13 @@ impl Worker {
         }
     }
 
-    /// Where a packet passed to slot `slot` from elsewhere goes: its own
-    /// latched address; for a BUNDLE member, which may have none of its
-    /// own, the shared port's; for muxed RTCP, its RTP's.
+    /// Where a packet passed to slot `slot` from elsewhere goes. A BUNDLE
+    /// member uses its group's transport (RFC 8843 §7): the shared port's
+    /// latched address first, its own (from its SDP section) only while the
+    /// shared port has none. A member that only sends (a video room's slot)
+    /// never latches anything itself, and its SDP address may be one ICE
+    /// did not choose (a `bundle-only` section's default candidate, often a
+    /// private address the relay cannot reach). Muxed RTCP: its RTP's.
     pub(super) fn target_of(&self, slot: Slot) -> Option<SocketAddr> {
         let latched = |s: Slot| {
             self.legs
@@ -134,15 +138,28 @@ impl Worker {
                 .flatten()
                 .map(|p| if s.is_rtcp() { p.rtcp() } else { p })
         };
-        latched(slot)
-            .or_else(|| shared(slot).and_then(latched))
-            .or_else(|| slot.is_rtcp().then(|| latched(slot.rtp())).flatten())
-            .or_else(|| {
-                slot.is_rtcp()
-                    .then(|| shared(slot.rtp()).and_then(latched))
-                    .flatten()
-            })
+        let rtp = slot.rtp();
+        member_target(
+            shared(slot).and_then(latched),
+            latched(slot),
+            slot.is_rtcp()
+                .then(|| shared(rtp).and_then(latched))
+                .flatten(),
+            slot.is_rtcp().then(|| latched(rtp)).flatten(),
+        )
     }
+}
+
+/// The address for a slot that may be a BUNDLE member: the group's
+/// transport, then its own; for RTCP with neither, its RTP's (the group's,
+/// then its own).
+fn member_target(
+    group: Option<SocketAddr>,
+    own: Option<SocketAddr>,
+    rtp_group: Option<SocketAddr>,
+    rtp_own: Option<SocketAddr>,
+) -> Option<SocketAddr> {
+    group.or(own).or(rtp_group).or(rtp_own)
 }
 
 #[cfg(test)]
@@ -165,5 +182,20 @@ mod tests {
         let v = VideoIn::new(7, true, &both);
         assert_eq!((v.key, v.rtcp, v.bytes()), (7, true, both.as_slice()));
         assert_eq!(VideoIn::new(1, false, &[0; 2000]).bytes().len(), VIDEO_MAX);
+    }
+
+    #[test]
+    fn a_bundle_member_sends_where_its_group_latched() {
+        let addr = |s: &str| Some(s.parse::<SocketAddr>().unwrap());
+        // A video-room slot: its SDP names the browser's private default
+        // candidate, ICE chose another address on the shared port.
+        let (group, own) = (addr("100.68.31.14:56539"), addr("192.168.3.91:63191"));
+        assert_eq!(member_target(group, own, None, None), group);
+        // Before the shared port latched: the section's own address.
+        assert_eq!(member_target(None, own, None, None), own);
+        // Muxed RTCP without addresses of its own: the RTP's, group first.
+        assert_eq!(member_target(None, None, group, own), group);
+        assert_eq!(member_target(None, None, None, own), own);
+        assert_eq!(member_target(None, None, None, None), None);
     }
 }
