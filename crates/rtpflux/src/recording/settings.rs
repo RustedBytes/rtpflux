@@ -139,6 +139,9 @@ pub struct Settings {
     pub keep_pcap: bool,
     /// Level the parties when converting ([`super::agc`]).
     pub agc: super::agc::Agc,
+    /// Suppress the noise in each party's audio when converting
+    /// ([`super::denoise`]), before AGC.
+    pub denoise: bool,
 }
 
 impl Default for Settings {
@@ -150,6 +153,7 @@ impl Default for Settings {
             bitrate: 32,
             keep_pcap: false,
             agc: super::agc::Agc::default(),
+            denoise: false,
         }
     }
 }

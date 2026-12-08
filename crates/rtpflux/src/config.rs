@@ -501,6 +501,9 @@ pub struct Recording {
     /// `[recording.agc]`: level the parties when converting (off by
     /// default).
     pub agc: crate::recording::Agc,
+    /// Suppress the noise in each party's audio when converting (`RNNoise`,
+    /// before AGC; off by default).
+    pub denoise: bool,
 }
 
 impl Default for Recording {
@@ -514,6 +517,7 @@ impl Default for Recording {
             bitrate: s.bitrate,
             keep_pcap: s.keep_pcap,
             agc: s.agc,
+            denoise: s.denoise,
             storage: crate::recording::store::Storage::Local,
             s3: crate::recording::store::S3Config::default(),
             file_name: crate::recording::naming::DEFAULT_FILE_NAME.to_owned(),
@@ -534,6 +538,7 @@ impl Recording {
             bitrate: self.bitrate,
             keep_pcap: self.keep_pcap,
             agc: self.agc,
+            denoise: self.denoise,
         }
     }
 }

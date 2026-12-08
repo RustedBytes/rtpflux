@@ -50,8 +50,9 @@ const MAX_PARTICIPANTS: usize = 1024;
 /// (its comings and goings merge).
 const MAX_INTERVALS: usize = 256;
 /// The options a mixer recording takes.
-const OPTIONS: [&str; 8] = [
+const OPTIONS: [&str; 9] = [
     "agc",
+    "denoise",
     "format",
     "sample_rate",
     "channels",
@@ -205,6 +206,11 @@ fn settings_of(
         None => {}
         Some(Json::Bool(on)) => s.agc.enabled = *on,
         Some(_) => return Err(NativeError::invalid("options.agc: true or false")),
+    }
+    match o.get("denoise") {
+        None => {}
+        Some(Json::Bool(on)) => s.denoise = *on,
+        Some(_) => return Err(NativeError::invalid("options.denoise: true or false")),
     }
     extras.include_whispers = o.get("include_whispers").and_then(Json::as_bool) == Some(true);
     extras.tracks = o.get("tracks").and_then(Json::as_bool) == Some(true);

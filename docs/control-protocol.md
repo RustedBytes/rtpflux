@@ -343,6 +343,7 @@ recording to an audio file when it ends.
 | `bitrate` | kbit/s, for `opus` and `mp3` |
 | `keep-pcap` | `yes` to keep the packets once converted |
 | `agc` | `yes` to level the parties when converting, `no` not to (default: `[recording.agc] enabled`); see [Recording](call-features.md#how-the-audio-is-made) |
+| `denoise` | `yes` to suppress each party's noise when converting (RNNoise, before AGC), `no` not to (default: `[recording] denoise`); see [Recording](call-features.md#how-the-audio-is-made) |
 | `metadata` | Tags for this recording: a dictionary of strings (keys of letters, digits, `_ - .`, up to 64; values up to 1024 octets; 32 at most, with the configured ones), or one string, which becomes `comment`. Added to `[recording.metadata]`, in the JSON and the audio file |
 | `recording-path`, `recording-file`, `output-destination`, `recording-pattern` | Where this call's files go and what they are called, inside `[recording] dir`; see [Recording](call-features.md#what-you-get) |
 

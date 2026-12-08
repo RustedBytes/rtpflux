@@ -542,6 +542,10 @@ fn recording_settings(
     if let Some(a) = d.get_bytes(b"agc") {
         s.agc.enabled = matches!(a, b"yes" | b"true" | b"1");
     }
+    // Noise suppression for this recording.
+    if let Some(a) = d.get_bytes(b"denoise") {
+        s.denoise = matches!(a, b"yes" | b"true" | b"1");
+    }
     let problems = s.problems();
     if problems.is_empty() {
         Ok(s)
@@ -820,5 +824,30 @@ mod tests {
         let e = read_media_file(big.to_str().unwrap()).unwrap_err();
         assert!(e.to_string().contains("larger than"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `denoise` and `agc` in `start recording` override the defaults.
+    #[test]
+    fn recording_denoise_and_agc_per_recording() {
+        let of = |text: &[u8]| {
+            let Ok(rtpflux_ng::bencode::Value::Dict(d)) = rtpflux_ng::bencode::decode(text) else {
+                panic!("not a dictionary")
+            };
+            recording_settings(&d, crate::recording::Settings::default()).unwrap()
+        };
+        let s = of(b"de");
+        assert!(!s.denoise && !s.agc.enabled);
+        let s = of(b"d3:agc3:yes7:denoise3:yese");
+        assert!(s.denoise && s.agc.enabled);
+        let on = crate::recording::Settings {
+            denoise: true,
+            ..crate::recording::Settings::default()
+        };
+        let Ok(rtpflux_ng::bencode::Value::Dict(d)) =
+            rtpflux_ng::bencode::decode(b"d7:denoise2:noe")
+        else {
+            panic!("not a dictionary")
+        };
+        assert!(!recording_settings(&d, on).unwrap().denoise);
     }
 }

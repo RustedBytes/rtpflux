@@ -98,6 +98,10 @@ pub(super) struct Mixer {
     down: Vec<i16>,
     /// Each party's gain ([`super::agc`]), applied before they are mixed.
     gain: Option<super::agc::Plan>,
+    /// Each party denoised ([`super::denoise`]), before the gain.
+    denoise: Vec<super::denoise::Stream>,
+    /// The silence that pushes the denoised tail out was added.
+    flushed: bool,
 }
 
 /// The codec of an RTP payload type, given the dialog's dynamic ones, if
@@ -217,6 +221,8 @@ impl Mixer {
             pcm: vec![0; MAX_OPUS_SAMPLES],
             down: vec![0; MAX_OPUS_SAMPLES],
             gain: None,
+            denoise: Vec::new(),
+            flushed: false,
         }
     }
 
@@ -278,11 +284,30 @@ impl Mixer {
             let side = self.streams[e.stream].side;
             self.place(side, e.pos);
         }
+        if !self.denoise.is_empty() && !self.flushed && self.next >= self.events.len() {
+            // Denoising holds back a frame: as much silence after the end
+            // brings the last of it out.
+            self.flushed = true;
+            let held = self
+                .denoise
+                .first()
+                .map_or(0, super::denoise::Stream::delay);
+            let len = self.sides.iter().map(VecDeque::len).max().unwrap_or(0) + held;
+            for s in &mut self.sides {
+                s.resize(len, 0);
+            }
+        }
         let n = if self.next < self.events.len() {
             frames
         } else {
             frames.min(self.sides.iter().map(VecDeque::len).max().unwrap_or(0))
         };
+        for (side, stream) in self.sides.iter_mut().zip(&mut self.denoise) {
+            if side.len() < n {
+                side.resize(n, 0);
+            }
+            stream.process(&mut side.make_contiguous()[..n]);
+        }
         for i in 0..n {
             let mut l = self.sides[0].get(i).copied().unwrap_or(0);
             let mut r = self.sides[1].get(i).copied().unwrap_or(0);
@@ -306,6 +331,18 @@ impl Mixer {
     /// [`super::agc::analyse`], both parties apart: stereo).
     pub(super) fn with_gain(mut self, plan: super::agc::Plan) -> Self {
         self.gain = Some(plan);
+        self
+    }
+
+    /// Denoise each party (at the output rate `rate`) before any gain and
+    /// before they are mixed.
+    pub(super) fn with_denoise(mut self, rate: u32) -> Self {
+        self.denoise = (0..SIDES)
+            .map_while(|_| super::denoise::Stream::new(rate))
+            .collect();
+        if self.denoise.len() != SIDES {
+            self.denoise.clear();
+        }
         self
     }
 
@@ -422,6 +459,45 @@ mod tests {
             *b = if (k / 4) % 2 == 0 { hi } else { lo };
         }
         p
+    }
+
+    /// The caller's low-pass noise is taken down, the callee's silence
+    /// stays; nothing is lost (the denoised tail is flushed out).
+    #[test]
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    fn denoise_cleans_each_party_and_keeps_the_length() {
+        let (mut seed, mut prev) = (5u32, 0.0f64);
+        let mut packets = Vec::new();
+        for k in 0..200u16 {
+            let mut p = rtp(0, k, u32::from(k) * 160, 1, 0);
+            for b in &mut p[12..] {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let u = f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5;
+                prev = 0.9 * prev + 0.8 * u * 2000.0;
+                *b = rtpflux_core::g711::linear_to_ulaw(prev as i16);
+            }
+            packets.push((u64::from(k) * 20, 30000, p));
+        }
+        let raw = all(&mut mixer("dn-a", &packets, Channels::Stereo));
+        let clean = all(&mut mixer("dn-b", &packets, Channels::Stereo).with_denoise(8000));
+        assert_eq!(
+            clean.len(),
+            raw.len() + 2 * 80,
+            "one 10 ms frame later, nothing lost"
+        );
+        let late = |v: &[i16]| {
+            v[2 * 8000..2 * 32_000]
+                .iter()
+                .step_by(2)
+                .map(|&x| f64::from(x).powi(2))
+                .sum::<f64>()
+        };
+        assert!(
+            late(&clean) < late(&raw) / 10.0,
+            "{} -> {}",
+            late(&raw),
+            late(&clean)
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
 pub mod activity;
 pub mod agc;
 pub mod convert;
+mod denoise;
 mod encode;
 mod mix;
 pub mod mixrec;

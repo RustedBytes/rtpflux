@@ -420,6 +420,7 @@ keep_pcap = false     # keep the pcap once converted
 storage = "local"     # or "s3"
 file_name = "{call_id}-{from_tag}-{section}"   # the default
 max_mixer_recordings = 64   # conference mixers recorded at once
+denoise = false       # suppress each party's noise when converting (RNNoise)
 
 [recording.metadata]  # tags in every recording (optional)
 company = "Example Ltd"

@@ -768,7 +768,7 @@ A request naming both is refused (`invalid`).
 
 | Operation | Fields | Result |
 |---|---|---|
-| `recording.start` | `mixer_id`, `options` (`format`, `sample_rate`, `channels`, `bitrate`, `agc`, `include_whispers`, `tracks`, `metadata`) | `recording`, `recording_id`, `mixer_id` |
+| `recording.start` | `mixer_id`, `options` (`format`, `sample_rate`, `channels`, `bitrate`, `agc`, `denoise`, `include_whispers`, `tracks`, `metadata`) | `recording`, `recording_id`, `mixer_id` |
 | `recording.stop` | `mixer_id` | `recording`, `recording_id`, `mixer_id`, `state` (`stopped` until the files are made) |
 | `recording.pause`, `recording.resume` | `mixer_id` | `recording_id`, `mixer_id`, `state`, `changed`, `pauses` |
 | `recording.query` | `recording_id` | As an endpoint recording's, with `mixer_id` instead of `endpoint_id`, and `participants`, `duration_ms`, `lost_ms`, `section`, `files`, `tracks`, `options` |
@@ -789,7 +789,9 @@ A request naming both is refused (`invalid`).
   `format: "pcap"` is refused). `channels` is `mono` (the default) or
   `stereo` (the same mix on both). `agc` (`true` or `false`, default
   `[recording.agc] enabled`) levels the mix and each track when they are
-  converted ([AGC](call-features.md#how-the-audio-is-made)). `metadata`
+  converted ([AGC](call-features.md#how-the-audio-is-made)); `denoise`
+  (`true` or `false`, default `[recording] denoise`) suppresses their
+  noise first. `metadata`
   adds tags to `[recording.metadata]`'s. Any other option is `invalid`.
 - **Tracks.** With `tracks: true`, each participant's own input (after
   its input gain, whatever its role or mute) is also written to a file

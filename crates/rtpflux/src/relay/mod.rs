@@ -12,7 +12,7 @@
 
 mod calls;
 mod commands;
-mod denoise;
+pub(crate) mod denoise;
 pub mod media_events;
 mod offload;
 pub mod repack;

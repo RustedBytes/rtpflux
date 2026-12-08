@@ -451,6 +451,9 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     bitrate: Option<u32>,
     duration_ms: u64,
+    /// The audio was denoised (`denoise` on).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    denoise: bool,
     /// What AGC did (with `agc` on).
     #[serde(skip_serializing_if = "Option::is_none")]
     agc: Option<super::agc::Report>,
@@ -480,9 +483,11 @@ pub fn convert_section(
     let src = Spool::open(spool, settings.sample_rate, channels)?;
     // AGC: the mix (or a participant's track) measured in a first pass.
     let plan = if settings.agc.enabled {
-        let mut first = Spool::open(spool, settings.sample_rate, channels)?;
+        let first = Spool::open(spool, settings.sample_rate, channels)?;
+        let mut first =
+            super::denoise::Denoised::new(first, channels, settings.sample_rate, settings.denoise);
         let plan = super::agc::analyse(&mut first, channels, settings.sample_rate, settings.agc);
-        if let Some(e) = first.error.take() {
+        if let Some(e) = first.inner.error.take() {
             return Err(e);
         }
         Some(plan)
@@ -490,13 +495,14 @@ pub fn convert_section(
         None
     };
     let agc = plan.as_ref().map(|p| p.report.clone());
+    let src = super::denoise::Denoised::new(src, channels, settings.sample_rate, settings.denoise);
     let mut src = match plan {
         Some(plan) => super::agc::Levelled::new(src, plan, channels),
         None => super::agc::Levelled::plain(src, channels),
     };
     let encoded = super::encode::encode(&mut src, settings, &tags, &part)
-        .and_then(|()| src.inner.error.take().map_or(Ok(()), Err));
-    let src = src.inner;
+        .and_then(|()| src.inner.inner.error.take().map_or(Ok(()), Err));
+    let src = src.inner.inner;
     if let Err(e) = encoded {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -512,6 +518,7 @@ pub fn convert_section(
         sample_rate: settings.sample_rate,
         bitrate: settings.format.lossy().then_some(settings.bitrate),
         duration_ms: src.frames * 1000 / u64::from(settings.sample_rate),
+        denoise: settings.denoise,
         agc,
     };
     let json = spool.with_extension("json");

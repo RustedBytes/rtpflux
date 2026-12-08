@@ -291,6 +291,7 @@ channels = "stereo"    # or mono
 sample_rate = 16000
 bitrate = 32           # kbit/s, for opus and mp3
 keep_pcap = false      # keep the packets once converted
+denoise = true         # suppress each party's noise (off by default)
 
 [recording.agc]
 enabled = true         # level the parties (off by default)
@@ -309,6 +310,7 @@ sample-rate: 16000
 bitrate:     24
 keep-pcap:   yes
 agc:         yes
+denoise:     yes
 ```
 
 Wrong values are refused with a clear error, such as
@@ -328,6 +330,15 @@ on the threads that relay media.
   decryption, before transcoding or blocking. G.711 (PCMU, PCMA) and Opus
   are decoded; telephone events, comfort noise and other codecs are left
   out of the audio.
+- **Noise suppression** (`[recording] denoise = true`, or `denoise: yes`
+  in `start recording`; off by default) runs each party through RNNoise
+  (the same as the live [`denoise`](#noise-suppression), in 10 ms frames
+  at 48 kHz) before AGC and before a `mono` recording mixes them: the
+  caller's street or car is taken down, voices stay. Each party comes out
+  one 10 ms frame later (both alike, so they stay in step) and nothing is
+  cut at the end. The JSON file gets `"denoise": true`. A conference
+  mixer's recording and its tracks are denoised with `denoise: true` in
+  their options. The pcap kept with `keep_pcap` stays as received.
 - **Automatic gain control** (`[recording.agc] enabled`, or `agc: yes`
   in `start recording`; off by default) brings each party to the same
   loudness, so a quiet phone line and a loud headset sound alike on

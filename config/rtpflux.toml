@@ -192,6 +192,11 @@ sample_rate = 8000
 bitrate = 32
 # Keep the pcap once converted (a failed conversion always keeps it).
 keep_pcap = false
+# Noise suppression when a recording is converted: each party (a mixer's
+# mix, each track) through RNNoise, before AGC. Off: the audio as received.
+# `start recording` (`denoise: yes|no`) and a mixer's `recording.start`
+# (`denoise`) can override it.
+denoise = false
 # Where finished recordings go: "local" (they stay in dir) or "s3" (they
 # are uploaded, then removed from dir; builds with the `s3` feature).
 # Credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and
