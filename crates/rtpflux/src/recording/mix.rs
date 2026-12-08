@@ -336,9 +336,9 @@ impl Mixer {
 
     /// Denoise each party (at the output rate `rate`) before any gain and
     /// before they are mixed.
-    pub(super) fn with_denoise(mut self, rate: u32) -> Self {
+    pub(super) fn with_denoise(mut self, engine: crate::relay::DenoiseEngine, rate: u32) -> Self {
         self.denoise = (0..SIDES)
-            .map_while(|_| super::denoise::Stream::new(rate))
+            .map_while(|_| super::denoise::Stream::new(engine, rate))
             .collect();
         if self.denoise.len() != SIDES {
             self.denoise.clear();
@@ -479,7 +479,8 @@ mod tests {
             packets.push((u64::from(k) * 20, 30000, p));
         }
         let raw = all(&mut mixer("dn-a", &packets, Channels::Stereo));
-        let clean = all(&mut mixer("dn-b", &packets, Channels::Stereo).with_denoise(8000));
+        let clean = all(&mut mixer("dn-b", &packets, Channels::Stereo)
+            .with_denoise(crate::relay::DenoiseEngine::Rnnoise, 8000));
         assert_eq!(
             clean.len(),
             raw.len() + 2 * 80,

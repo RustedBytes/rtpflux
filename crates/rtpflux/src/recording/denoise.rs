@@ -1,16 +1,16 @@
 //! Noise suppression of recordings (`[recording] denoise`): each party's
 //! audio (a call's caller and callee, a mixer's mix or a participant's
-//! track) goes through `RNNoise` ([`crate::relay::denoise::Denoiser`])
-//! when it is converted, before AGC and before the parties are mixed into
-//! mono.
+//! track) goes through `RNNoise` or DTLN (`[recording] denoise_engine`,
+//! [`crate::relay::denoise::Denoiser`]) when it is converted, before AGC
+//! and before the parties are mixed into mono.
 //!
-//! `RNNoise` takes whole 10 ms frames, so each party's audio is delayed by
-//! one frame (10 ms, silence at the start) besides `RNNoise`'s own lag;
-//! every party is delayed alike, so they stay in step. The last partial
-//! frame is flushed with silence.
+//! Each party's audio comes out later than it went in: `RNNoise` takes
+//! whole 10 ms frames (one frame of delay), DTLN holds about 32 ms. Every
+//! party is delayed alike, so they stay in step, and silence after the end
+//! brings the held audio out: nothing is cut.
 
 use super::encode::Pcm;
-use crate::relay::denoise::Denoiser;
+use crate::relay::denoise::{Denoiser, Engine};
 use std::collections::VecDeque;
 
 /// One party's audio, denoised as a stream.
@@ -23,27 +23,35 @@ pub(super) struct Stream {
 }
 
 impl Stream {
-    /// A stream of audio at `rate` Hz: `None` for a rate `RNNoise` cannot
-    /// be brought to (8, 16, 24 and 48 kHz can).
-    pub(super) fn new(rate: u32) -> Option<Self> {
-        let denoiser = Denoiser::new(rate)?;
+    /// A stream of audio at `rate` Hz denoised by `engine`: `None` for a
+    /// rate the engine does not take ([`Engine::takes`]).
+    pub(super) fn new(engine: Engine, rate: u32) -> Option<Self> {
+        let denoiser = Denoiser::new(engine, rate)?;
         let chunk = denoiser.chunk();
         Some(Stream {
             pending: Vec::with_capacity(chunk),
-            // One frame of delay: whatever comes in, as much goes out.
-            ready: core::iter::repeat_n(0, chunk).collect(),
+            // One frame of delay (`RNNoise`): whatever comes in, as much
+            // goes out.
+            ready: core::iter::repeat_n(0, if chunk > 1 { chunk } else { 0 }).collect(),
             denoiser,
         })
     }
 
-    /// The samples it holds back: one frame.
+    /// The samples it holds back: a frame (`RNNoise`), or the engine's
+    /// buffering (DTLN).
     pub(super) fn delay(&self) -> usize {
-        self.denoiser.chunk()
+        let chunk = self.denoiser.chunk();
+        (if chunk > 1 { chunk } else { 0 }) + self.denoiser.latency()
     }
 
-    /// Replace `samples` by as many denoised ones (one frame later).
+    /// Replace `samples` by as many denoised ones (later by
+    /// [`Self::delay`]).
     pub(super) fn process(&mut self, samples: &mut [i16]) {
         let chunk = self.denoiser.chunk();
+        if chunk == 1 {
+            self.denoiser.process(samples);
+            return;
+        }
         for &s in &*samples {
             self.pending.push(s);
             if self.pending.len() == chunk {
@@ -56,17 +64,12 @@ impl Stream {
         }
     }
 
-    /// The audio still held back, once the input has ended: the partial
-    /// frame filled with silence.
+    /// The audio still held back, once the input has ended ([`Self::delay`]
+    /// samples): silence pushes it out.
     pub(super) fn flush(&mut self, out: &mut Vec<i16>) {
-        if !self.pending.is_empty() {
-            let chunk = self.denoiser.chunk();
-            let held = self.pending.len();
-            self.pending.resize(chunk, 0);
-            self.denoiser.process(&mut self.pending);
-            self.ready.extend(self.pending.drain(..held));
-        }
-        out.extend(self.ready.drain(..));
+        let mut tail = vec![0; self.delay()];
+        self.process(&mut tail);
+        out.extend_from_slice(&tail);
     }
 }
 
@@ -84,13 +87,12 @@ pub(super) struct Denoised<P> {
 }
 
 impl<P: Pcm> Denoised<P> {
-    /// `inner` with each of its `channels` denoised; with `on` false (or a
-    /// rate `RNNoise` cannot take), `inner` as it is.
-    pub(super) fn new(inner: P, channels: usize, rate: u32, on: bool) -> Self {
-        let streams = if on {
-            (0..channels).map_while(|_| Stream::new(rate)).collect()
-        } else {
-            Vec::new()
+    /// `inner` with each of its `channels` denoised by `engine`; with
+    /// none (or a rate the engine does not take), `inner` as it is.
+    pub(super) fn new(inner: P, channels: usize, rate: u32, engine: Option<Engine>) -> Self {
+        let streams = match engine {
+            Some(e) => (0..channels).map_while(|_| Stream::new(e, rate)).collect(),
+            None => Vec::new(),
         };
         Denoised {
             inner,
@@ -179,10 +181,16 @@ mod tests {
         s.map(|x| f64::from(x).powi(2)).sum()
     }
 
-    /// Every frame comes out (one block of 10 ms later, the tail
-    /// flushed), and the noise is taken down.
+    /// Every frame comes out (later by the engine's delay, the tail
+    /// flushed), and the noise is taken down, by each engine built.
     #[test]
     fn every_frame_comes_out_and_noise_goes() {
+        for engine in Engine::ALL.into_iter().filter(|e| e.available()) {
+            every_frame_by(engine);
+        }
+    }
+
+    fn every_frame_by(engine: Engine) {
         let frames = 16_000 * 3 + 37;
         let mut raw = Vec::new();
         let mut src = Noise {
@@ -199,19 +207,19 @@ mod tests {
             },
             2,
             16_000,
-            true,
+            Some(engine),
         );
         let mut out = Vec::new();
         while d.fill(333, &mut out) > 0 {}
-        assert_eq!(
-            out.len(),
-            2 * (frames + 160),
-            "a frame of delay, nothing lost"
-        );
+        let delay = Stream::new(engine, 16_000).unwrap().delay();
+        if engine == Engine::Rnnoise {
+            assert_eq!(delay, 160, "a frame of 10 ms");
+        }
+        assert_eq!(out.len(), 2 * (frames + delay), "{engine}: nothing lost");
         let late = |v: &[i16]| energy(v[2 * 16_000..2 * frames].iter().step_by(2).copied());
         assert!(
             late(&out) < late(&raw) / 10.0,
-            "{} -> {}",
+            "{engine}: {} -> {}",
             late(&raw),
             late(&out)
         );
@@ -238,7 +246,7 @@ mod tests {
             },
             2,
             8000,
-            false,
+            None,
         );
         let mut out = Vec::new();
         while d.fill(100, &mut out) > 0 {}

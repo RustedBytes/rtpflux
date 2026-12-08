@@ -420,7 +420,8 @@ keep_pcap = false     # keep the pcap once converted
 storage = "local"     # or "s3"
 file_name = "{call_id}-{from_tag}-{section}"   # the default
 max_mixer_recordings = 64   # conference mixers recorded at once
-denoise = false       # suppress each party's noise when converting (RNNoise)
+denoise = false       # suppress each party's noise when converting
+denoise_engine = "rnnoise"  # or "dtln" (cargo feature `dtln`; 8, 16 or 48 kHz)
 
 [recording.metadata]  # tags in every recording (optional)
 company = "Example Ltd"
@@ -511,12 +512,14 @@ and those with [`denoise`](call-features.md#noise-suppression).
 | Key | Default | Meaning |
 |---|---|---|
 | `conceal_loss` | `false` | Rebuild lost Opus packets before converting, from the in-band FEC of the packet that follows, else by extrapolation; a packet that arrives after its place was rebuilt is dropped. The relay's Opus offers then ask for FEC (`a=fmtp:<pt> useinbandfec=1`). See [Loss concealment](call-features.md#loss-concealment). |
+| `denoise_engine` | `"rnnoise"` | The engine of [`denoise`](call-features.md#noise-suppression): `rnnoise`, or `dtln` ([DTLN](call-features.md#dtln), builds with the `dtln` feature; refused otherwise). |
 | `opus_fec_loss` | `0` | The packet loss (percent, up to 30) the relay's own Opus encoders protect against with in-band FEC; `0` sends none. Each packet then carries a low-bitrate copy of the one before, for the receiver to rebuild a lost one. |
 
 ```toml
 [audio]
 conceal_loss = false
 opus_fec_loss = 0
+denoise_engine = "rnnoise"
 ```
 
 ## A complete example

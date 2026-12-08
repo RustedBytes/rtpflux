@@ -343,7 +343,7 @@ recording to an audio file when it ends.
 | `bitrate` | kbit/s, for `opus` and `mp3` |
 | `keep-pcap` | `yes` to keep the packets once converted |
 | `agc` | `yes` to level the parties when converting, `no` not to (default: `[recording.agc] enabled`); see [Recording](call-features.md#how-the-audio-is-made) |
-| `denoise` | `yes` to suppress each party's noise when converting (RNNoise, before AGC), `no` not to (default: `[recording] denoise`); see [Recording](call-features.md#how-the-audio-is-made) |
+| `denoise` | `yes` to suppress each party's noise when converting (before AGC), `no` not to, `rnnoise` or `dtln` for that engine (default: `[recording] denoise` and `denoise_engine`); see [Recording](call-features.md#how-the-audio-is-made) |
 | `metadata` | Tags for this recording: a dictionary of strings (keys of letters, digits, `_ - .`, up to 64; values up to 1024 octets; 32 at most, with the configured ones), or one string, which becomes `comment`. Added to `[recording.metadata]`, in the JSON and the audio file |
 | `recording-path`, `recording-file`, `output-destination`, `recording-pattern` | Where this call's files go and what they are called, inside `[recording] dir`; see [Recording](call-features.md#what-you-get) |
 
@@ -738,7 +738,7 @@ Flags go in the `flags` list.
 | `DTLS-fingerprint` | `SHA-1`, `SHA-224`, `SHA-256`, `SHA-384`, `SHA-512` | The hash of the relay's `a=fingerprint` (default: SHA-256 in an offer, the offerer's own hash in an answer) |
 | `ptime` | milliseconds (integer or string), a multiple of 10 from 10 to 200 | The packet time of the answerer's leg: its offer gets `a=ptime` with this value, and the relay regroups the offerer's audio into packets of it. The offerer keeps its own packet time (its `a=ptime`, else 20 ms): what the answerer sends is regrouped back. G.711, G.722 and G.729 are repacketised (after any transcoding), and Opus is decoded and encoded again in packets of one frame (the longest of 10, 20, 40 or 60 ms not over the packet time); other codecs pass as they are, with a `warning`. |
 | `ptime-reverse` | as `ptime` | The same for the offerer's leg: its answer gets `a=ptime` with this value. |
-| `denoise` | `offerer`, `answerer` or `both` (or flags `denoise-<value>`; the flag `denoise` alone is `both`) | Suppress the noise in what that party sends (RNNoise); see [Noise suppression](call-features.md#noise-suppression). Read from each `offer`: a re-offer without it turns it off. |
+| `denoise` | `offerer`, `answerer` or `both` (or flags `denoise-<value>`; the flag `denoise` alone is `both`) | Suppress the noise in what that party sends (RNNoise or DTLN, `[audio] denoise_engine`); see [Noise suppression](call-features.md#noise-suppression). Read from each `offer`: a re-offer without it turns it off. |
 | `rtcp-mux` | list of `offer`, `require`, `demux`, `accept`, `reject` (or flags `rtcp-mux-<value>`) | Where RTCP is multiplexed on the RTP port; see [rtcp-mux](media.md#rtcp-mux). Read from the `offer`. |
 
 ## Using rtpflux with a SIP proxy

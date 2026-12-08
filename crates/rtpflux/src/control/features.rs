@@ -542,9 +542,14 @@ fn recording_settings(
     if let Some(a) = d.get_bytes(b"agc") {
         s.agc.enabled = matches!(a, b"yes" | b"true" | b"1");
     }
-    // Noise suppression for this recording.
+    // Noise suppression for this recording: yes/no, or the engine.
     if let Some(a) = d.get_bytes(b"denoise") {
-        s.denoise = matches!(a, b"yes" | b"true" | b"1");
+        if let Some(e) = crate::relay::DenoiseEngine::from_name(a) {
+            s.denoise = true;
+            s.denoise_engine = e;
+        } else {
+            s.denoise = matches!(a, b"yes" | b"true" | b"1");
+        }
     }
     let problems = s.problems();
     if problems.is_empty() {
@@ -849,5 +854,17 @@ mod tests {
             panic!("not a dictionary")
         };
         assert!(!recording_settings(&d, on).unwrap().denoise);
+        // An engine by name: refused when this build lacks it.
+        let Ok(rtpflux_ng::bencode::Value::Dict(d)) =
+            rtpflux_ng::bencode::decode(b"d7:denoise4:dtlne")
+        else {
+            panic!("not a dictionary")
+        };
+        let got = recording_settings(&d, crate::recording::Settings::default());
+        assert_eq!(got.is_ok(), cfg!(feature = "dtln"));
+        if let Ok(s) = got {
+            assert!(s.denoise);
+            assert_eq!(s.denoise_engine, crate::relay::DenoiseEngine::Dtln);
+        }
     }
 }

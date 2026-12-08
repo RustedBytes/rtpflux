@@ -199,9 +199,6 @@ fn settings_of(
     if let Some(b) = number("bitrate")? {
         s.bitrate = b;
     }
-    if let Some(p) = s.problems().first() {
-        return Err(NativeError::invalid(format!("options: {p}")));
-    }
     match o.get("agc") {
         None => {}
         Some(Json::Bool(on)) => s.agc.enabled = *on,
@@ -210,7 +207,25 @@ fn settings_of(
     match o.get("denoise") {
         None => {}
         Some(Json::Bool(on)) => s.denoise = *on,
-        Some(_) => return Err(NativeError::invalid("options.denoise: true or false")),
+        Some(Json::String(name)) => match crate::relay::DenoiseEngine::from_name(name.as_bytes()) {
+            Some(e) => {
+                s.denoise = true;
+                s.denoise_engine = e;
+            }
+            None => {
+                return Err(NativeError::invalid(
+                    "options.denoise: true, false, \"rnnoise\" or \"dtln\"",
+                ));
+            }
+        },
+        Some(_) => {
+            return Err(NativeError::invalid(
+                "options.denoise: true, false, \"rnnoise\" or \"dtln\"",
+            ));
+        }
+    }
+    if let Some(p) = s.problems().first() {
+        return Err(NativeError::invalid(format!("options: {p}")));
     }
     extras.include_whispers = o.get("include_whispers").and_then(Json::as_bool) == Some(true);
     extras.tracks = o.get("tracks").and_then(Json::as_bool) == Some(true);

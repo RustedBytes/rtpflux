@@ -5,9 +5,10 @@
 //!
 //! On the PCM path the audio can also be cleaned:
 //!
-//! - **Noise suppression** (`denoise`, per call): `RNNoise` on the decoded
-//!   audio ([`super::denoise`]). A leg that converts nothing (`from` equal
-//!   to `to`) but denoises takes this path too, in its own codec.
+//! - **Noise suppression** (`denoise`, per call): the decoded audio
+//!   cleaned by `RNNoise` or DTLN ([`super::denoise`], `[audio]
+//!   denoise_engine`). A leg that converts nothing (`from` equal to `to`)
+//!   but denoises takes this path too, in its own codec.
 //! - **Loss concealment** (`[audio] conceal_loss`): when packets of an Opus
 //!   stream are missing (one to three, by sequence number), the decoder
 //!   rebuilds the last of them from the in-band FEC of the packet that
@@ -44,6 +45,8 @@ pub struct Audio {
     /// The loss (percent) the relay's Opus encoders protect against with
     /// in-band FEC; 0 for none.
     pub opus_fec_loss: u8,
+    /// The engine of `denoise`.
+    pub denoise: super::denoise::Engine,
 }
 
 static AUDIO: OnceLock<Audio> = OnceLock::new();
@@ -143,7 +146,7 @@ impl Transcoder {
                 encoder,
                 resampler,
                 denoiser: if config.denoise {
-                    Denoiser::new(from_rate)
+                    Denoiser::new(audio.denoise, from_rate)
                 } else {
                     None
                 },
@@ -532,6 +535,7 @@ mod tests {
         let on = Audio {
             conceal_loss: true,
             opus_fec_loss: 20,
+            ..Audio::default()
         };
         let mut enc = Transcoder::with(
             Transcode {

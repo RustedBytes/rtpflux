@@ -197,6 +197,8 @@ keep_pcap = false
 # `start recording` (`denoise: yes|no`) and a mixer's `recording.start`
 # (`denoise`) can override it.
 denoise = false
+# "rnnoise" or "dtln" (cargo feature `dtln`; 8000, 16000 or 48000 Hz).
+denoise_engine = "rnnoise"
 # Where finished recordings go: "local" (they stay in dir) or "s3" (they
 # are uploaded, then removed from dir; builds with the `s3` feature).
 # Credentials come from AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and
@@ -262,6 +264,10 @@ max_gain_db = 24
 # `denoise` option). Loss concealment rebuilds lost Opus packets from the
 # next packet's in-band FEC; opus_fec_loss adds FEC to the Opus the relay
 # sends, sized for that loss (percent, 0 to 30; 0 for none).
+# denoise_engine: "rnnoise", or "dtln" (DTLN networks, builds with the
+# `dtln` feature: cleaner on babble, about 32 ms of delay and several times
+# the CPU).
 [audio]
 conceal_loss = false
 opus_fec_loss = 0
+denoise_engine = "rnnoise"

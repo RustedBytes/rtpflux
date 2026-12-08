@@ -332,11 +332,13 @@ on the threads that relay media.
   out of the audio.
 - **Noise suppression** (`[recording] denoise = true`, or `denoise: yes`
   in `start recording`; off by default) runs each party through RNNoise
-  (the same as the live [`denoise`](#noise-suppression), in 10 ms frames
-  at 48 kHz) before AGC and before a `mono` recording mixes them: the
-  caller's street or car is taken down, voices stay. Each party comes out
-  one 10 ms frame later (both alike, so they stay in step) and nothing is
-  cut at the end. The JSON file gets `"denoise": true`. A conference
+  or [DTLN](#dtln) (`[recording] denoise_engine`; `denoise: rnnoise` or
+  `denoise: dtln` in `start recording` picks one for that recording; DTLN
+  takes 8, 16 and 48 kHz recordings) before AGC and before a `mono`
+  recording mixes them: the caller's street or car is taken down, voices
+  stay. Each party comes out later (RNNoise: 10 ms, DTLN: about 40 ms;
+  both parties alike, so they stay in step) and nothing is cut at the
+  end. The JSON file gets `"denoise": true`. A conference
   mixer's recording and its tracks are denoised with `denoise: true` in
   their options. The pcap kept with `keep_pcap` stays as received.
 - **Automatic gain control** (`[recording.agc] enabled`, or `agc: yes`
@@ -649,6 +651,28 @@ decoded audio, in 10 ms frames at 48 kHz; 8 and 16 kHz audio is raised to
 
 The setting comes from each offer: a re-offer without `denoise` turns it
 off.
+
+### DTLN
+
+`[audio] denoise_engine = "dtln"` (builds with the `dtln` cargo feature)
+runs DTLN instead of RNNoise: the Dual-signal Transformation LSTM Network
+(Westhausen & Meyer, 2020), with the pretrained models of
+[breizhn/DTLN](https://github.com/breizhn/DTLN) (MIT, in
+`crates/rtpflux/models/dtln`), as `DataDog/dtln-rs` runs them, but through
+[tract](https://github.com/sonos/tract) instead of TensorFlow Lite, so the
+relay stays pure Rust.
+
+- At 16 kHz, every 8 ms the last 32 ms go through a real FFT; one network
+  masks the magnitudes, the other refines the frame in time; frames are
+  overlapped and added. 8 kHz audio is raised to 16 kHz and back, 48 kHz
+  audio lowered and raised again. 24 kHz legs are not denoised.
+- It handles babble, keyboards and other non-steady noise better than
+  RNNoise, at a cost: the audio lags by about 32 ms, and each denoised leg
+  takes about 0.2 ms of CPU per 8 ms block (some 2–3% of a core).
+- Packets of any length are taken, so 2.5 and 5 ms Opus packets are
+  denoised too.
+- The networks load once, at start-up (some 40 ms); the binary grows by
+  their 4 MB and tract's code.
 
 ## Loss concealment
 

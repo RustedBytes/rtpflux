@@ -1,5 +1,4 @@
-//! Noise suppression of one side's audio (`denoise`, and recordings'
-//! `[recording] denoise`): `RNNoise` (`nnnoiseless`, a pure-Rust port) on
+//! The `rnnoise` engine: `RNNoise` (`nnnoiseless`, a pure-Rust port) on
 //! 10 ms frames at 48 kHz. Audio at 8, 16 or 24 kHz is raised to 48 kHz by
 //! a polyphase low-pass filter, denoised, and brought back down by a
 //! low-pass filter and decimation; 48 kHz audio goes straight through.
@@ -20,8 +19,8 @@ const MAX_TAPS: usize = 6 * TAPS_PER_PHASE;
 /// Samples of one `RNNoise` frame (10 ms at 48 kHz).
 const FRAME: usize = DenoiseState::FRAME_SIZE;
 
-/// The denoiser of one leg.
-pub(crate) struct Denoiser {
+/// `RNNoise` on one stream.
+pub(crate) struct Rnnoise {
     /// 48 kHz over the audio's rate: 6 (8 kHz), 3 (16 kHz), 2 (24 kHz) or
     /// 1 (48 kHz, no filtering).
     factor: usize,
@@ -39,18 +38,18 @@ pub(crate) struct Denoiser {
     frame_out: [f32; FRAME],
 }
 
-impl core::fmt::Debug for Denoiser {
+impl core::fmt::Debug for Rnnoise {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Denoiser")
+        f.debug_struct("Rnnoise")
             .field("factor", &self.factor)
             .finish_non_exhaustive()
     }
 }
 
-impl Denoiser {
+impl Rnnoise {
     /// A denoiser for audio at `rate` Hz: `None` unless it is 8000,
     /// 16000, 24000 or 48000.
-    pub(crate) fn new(rate: u32) -> Option<Self> {
+    pub(super) fn new(rate: u32) -> Option<Self> {
         let factor = match rate {
             8000 => 6,
             16_000 => 3,
@@ -88,7 +87,7 @@ impl Denoiser {
                 *t = (r / sum) as f32;
             }
         }
-        Some(Denoiser {
+        Some(Rnnoise {
             factor,
             taps,
             up_history: [0.0; TAPS_PER_PHASE],
@@ -101,20 +100,20 @@ impl Denoiser {
     }
 
     /// Samples of 10 ms at the audio's rate.
-    pub(crate) fn chunk(&self) -> usize {
+    pub(super) fn chunk(&self) -> usize {
         FRAME / self.factor
     }
 
     /// Denoise `pcm` in place. Only whole 10 ms frames are processed: a
     /// packet of another length (2.5 or 5 ms Opus) passes unchanged.
-    pub(crate) fn process(&mut self, pcm: &mut [i16]) {
+    pub(super) fn process(&mut self, pcm: &mut [i16]) {
         let chunk = self.chunk();
         if pcm.is_empty() || !pcm.len().is_multiple_of(chunk) {
             return;
         }
         for part in pcm.chunks_exact_mut(chunk) {
             self.up(part);
-            let Denoiser {
+            let Rnnoise {
                 state,
                 frame_in,
                 frame_out,
@@ -211,16 +210,16 @@ mod tests {
     #[test]
     fn rates() {
         for rate in [8000, 16_000, 24_000, 48_000] {
-            assert!(Denoiser::new(rate).is_some(), "{rate}");
+            assert!(Rnnoise::new(rate).is_some(), "{rate}");
         }
-        assert!(Denoiser::new(44_100).is_none());
+        assert!(Rnnoise::new(44_100).is_none());
     }
 
     /// Steady noise alone is taken down by a large factor, at both rates.
     #[test]
     fn steady_noise_is_suppressed() {
         for rate in [8000, 16_000, 24_000, 48_000] {
-            let mut d = Denoiser::new(rate).unwrap();
+            let mut d = Rnnoise::new(rate).unwrap();
             let per_packet = rate as usize / 50;
             let (mut seed, mut prev) = (7, 0.0);
             let mut last = Vec::new();
@@ -241,7 +240,7 @@ mod tests {
     /// A packet of no whole 10 ms passes unchanged.
     #[test]
     fn partial_frames_pass() {
-        let mut d = Denoiser::new(8000).unwrap();
+        let mut d = Rnnoise::new(8000).unwrap();
         let mut p = vec![1000i16; 40];
         d.process(&mut p);
         assert!(p.iter().all(|&s| s == 1000));

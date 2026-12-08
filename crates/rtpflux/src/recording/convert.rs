@@ -158,12 +158,9 @@ pub fn convert(pcap: &Path, c: &Conversion) -> std::io::Result<PathBuf> {
     };
     // AGC: a first pass measures each party apart (stereo), the second
     // levels them before they are mixed.
-    let denoise = |m: Mixer| {
-        if settings.denoise {
-            m.with_denoise(settings.sample_rate)
-        } else {
-            m
-        }
+    let denoise = |m: Mixer| match settings.denoiser() {
+        Some(engine) => m.with_denoise(engine, settings.sample_rate),
+        None => m,
     };
     let plan = if settings.agc.enabled {
         let mut both = denoise(open(frames.clone(), super::settings::Channels::Stereo)?);

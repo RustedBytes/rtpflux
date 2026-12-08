@@ -480,6 +480,23 @@ fn start_streams(
     Ok((stream_addrs, stream_threads))
 }
 
+/// Make the noise suppression engines the configuration uses ready (DTLN
+/// loads its networks), logging any that cannot run.
+fn preload_denoisers(config: &crate::config::Config) {
+    let recording = config.recording.settings();
+    for engine in [Some(config.audio.denoise_engine), recording.denoiser()]
+        .into_iter()
+        .flatten()
+        .filter(|&e| e != crate::relay::DenoiseEngine::Rnnoise)
+    {
+        if !crate::relay::denoise::preload(engine) {
+            log::error!(
+                "denoise: the {engine} engine cannot run; calls and recordings are not denoised by it"
+            );
+        }
+    }
+}
+
 /// The native API's listener, if `[control] native_socket` is set: its
 /// thread.
 fn start_native(
@@ -525,6 +542,7 @@ fn start_native(
     control.set_pcm_dir(c.pcm_dir.clone());
     crate::pcm::shard::configure(config.runtime.pcm_shards);
     crate::relay::set_audio(config.audio.relay());
+    preload_denoisers(config);
     let link = control.native_link().map_err(|source| StartError::Link {
         what: "the native API",
         source,

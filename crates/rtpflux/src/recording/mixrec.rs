@@ -484,8 +484,12 @@ pub fn convert_section(
     // AGC: the mix (or a participant's track) measured in a first pass.
     let plan = if settings.agc.enabled {
         let first = Spool::open(spool, settings.sample_rate, channels)?;
-        let mut first =
-            super::denoise::Denoised::new(first, channels, settings.sample_rate, settings.denoise);
+        let mut first = super::denoise::Denoised::new(
+            first,
+            channels,
+            settings.sample_rate,
+            settings.denoiser(),
+        );
         let plan = super::agc::analyse(&mut first, channels, settings.sample_rate, settings.agc);
         if let Some(e) = first.inner.error.take() {
             return Err(e);
@@ -495,7 +499,8 @@ pub fn convert_section(
         None
     };
     let agc = plan.as_ref().map(|p| p.report.clone());
-    let src = super::denoise::Denoised::new(src, channels, settings.sample_rate, settings.denoise);
+    let src =
+        super::denoise::Denoised::new(src, channels, settings.sample_rate, settings.denoiser());
     let mut src = match plan {
         Some(plan) => super::agc::Levelled::new(src, plan, channels),
         None => super::agc::Levelled::plain(src, channels),

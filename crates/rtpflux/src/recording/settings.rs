@@ -142,6 +142,8 @@ pub struct Settings {
     /// Suppress the noise in each party's audio when converting
     /// ([`super::denoise`]), before AGC.
     pub denoise: bool,
+    /// The engine that does it.
+    pub denoise_engine: crate::relay::DenoiseEngine,
 }
 
 impl Default for Settings {
@@ -154,6 +156,7 @@ impl Default for Settings {
             keep_pcap: false,
             agc: super::agc::Agc::default(),
             denoise: false,
+            denoise_engine: crate::relay::DenoiseEngine::default(),
         }
     }
 }
@@ -173,6 +176,10 @@ pub enum Problem {
     AgcTarget(i8),
     /// An AGC gain limit outside [`super::agc::MAX_GAIN_DB`].
     AgcMaxGain(u8),
+    /// A noise suppression engine this build lacks.
+    DenoiseUnavailable(crate::relay::DenoiseEngine),
+    /// A sample rate the noise suppression engine does not take.
+    DenoiseRate(crate::relay::DenoiseEngine, u32),
 }
 
 impl std::fmt::Display for Problem {
@@ -195,12 +202,26 @@ impl std::fmt::Display for Problem {
             Problem::OpusBitrate(b) => write!(f, "bitrate {b}: Opus takes 6 to 510 kbit/s"),
             Problem::AgcTarget(t) => write!(f, "agc target_lufs {t}: -40 to -6 is needed"),
             Problem::AgcMaxGain(g) => write!(f, "agc max_gain_db {g}: 0 to 40 is needed"),
+            Problem::DenoiseUnavailable(e) => write!(
+                f,
+                "denoise_engine {e}: this build has no {e} engine (cargo feature `{e}`)"
+            ),
+            Problem::DenoiseRate(e, r) => write!(
+                f,
+                "denoise_engine {e}: sample_rate {r} is not taken (dtln: 8000, 16000 or 48000)"
+            ),
         }
     }
 }
 
 impl Settings {
-    /// Every problem with the settings.
+    /// The noise suppression engine of the conversion, if it denoises.
+    #[must_use]
+    pub fn denoiser(&self) -> Option<crate::relay::DenoiseEngine> {
+        self.denoise.then_some(self.denoise_engine)
+    }
+
+    /// Every problem with these settings (none: they can be used).
     #[must_use]
     pub fn problems(&self) -> Vec<Problem> {
         let mut p = Vec::new();
@@ -224,6 +245,14 @@ impl Settings {
         }
         if !super::agc::MAX_GAIN_DB.contains(&self.agc.max_gain_db) {
             p.push(Problem::AgcMaxGain(self.agc.max_gain_db));
+        }
+        if self.denoise {
+            let e = self.denoise_engine;
+            if !e.available() {
+                p.push(Problem::DenoiseUnavailable(e));
+            } else if SAMPLE_RATES.contains(&self.sample_rate) && !e.takes(self.sample_rate) {
+                p.push(Problem::DenoiseRate(e, self.sample_rate));
+            }
         }
         p
     }

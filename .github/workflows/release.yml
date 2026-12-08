@@ -6,7 +6,7 @@
 #
 # The binary is static (musl), so it runs on any x86-64 Linux whatever its
 # glibc. Built with the features of the container image: MP3 recordings
-# (LAME) and S3 recording storage. The XDP program is not part of it (it is
+# (LAME), S3 recording storage and the DTLN noise suppression engine. The XDP program is not part of it (it is
 # built separately for the BPF target; see docs).
 name: Release
 
@@ -24,7 +24,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   TARGET: x86_64-unknown-linux-musl
-  FEATURES: mp3,s3
+  FEATURES: mp3,s3,dtln
 
 jobs:
   linux-x86_64:

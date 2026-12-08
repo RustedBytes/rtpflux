@@ -15,7 +15,8 @@ features need a C compiler: `mp3` (MP3 recordings, through LAME) and
 `s3` (recordings uploaded to S3, over rustls and ring):
 `cargo build --release --features mp3,s3`. The `amr` feature (pure Rust)
 adds AMR and AMR-WB transcoding; it is off by default because of AMR's
-patents.
+patents. The `dtln` feature (pure Rust) adds the DTLN noise suppression
+engine; the release binaries have it.
 
 The optional XDP fast path has extra requirements; see
 [XDP fast path](xdp.md).

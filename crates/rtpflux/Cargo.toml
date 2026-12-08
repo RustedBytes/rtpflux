@@ -36,6 +36,8 @@ opus-rs.workspace = true
 flacenc.workspace = true
 ebur128.workspace = true
 nnnoiseless.workspace = true
+tract-onnx = { workspace = true, optional = true }
+realfft = { workspace = true, optional = true }
 ogg.workspace = true
 mp3lame-encoder = { workspace = true, optional = true }
 rusty-s3 = { workspace = true, optional = true }
@@ -68,6 +70,10 @@ af-xdp = ["rtpflux-xdp/af-xdp"]
 # opencore-amr). Off by default: AMR's patents need checking where the
 # relay is used.
 amr = ["dep:amr-nb", "dep:amr-wb"]
+# The `dtln` noise suppression engine (`denoise_engine = "dtln"`): the DTLN
+# networks (models/dtln, MIT) run by tract, pure Rust; off by default, as it
+# adds about 4 MB of models and tract to the binary.
+dtln = ["dep:tract-onnx", "dep:realfft"]
 # Tests only: `RTPFLUX_FAULT=<point>` makes the relay kill itself (SIGKILL)
 # at that point of a keyed native operation (tests/crash.rs). Never in a
 # production build.

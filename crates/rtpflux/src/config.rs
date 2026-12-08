@@ -58,6 +58,9 @@ pub struct Audio {
     /// The packet loss (percent, 0 to 30) the relay's Opus encoders
     /// protect against with in-band FEC; 0 sends none.
     pub opus_fec_loss: u8,
+    /// The engine of `denoise` on calls: `rnnoise` (the default) or `dtln`
+    /// (builds with the `dtln` feature).
+    pub denoise_engine: crate::relay::DenoiseEngine,
 }
 
 impl Audio {
@@ -67,6 +70,7 @@ impl Audio {
         crate::relay::Audio {
             conceal_loss: self.conceal_loss,
             opus_fec_loss: self.opus_fec_loss.min(30),
+            denoise: self.denoise_engine,
         }
     }
 }
@@ -501,9 +505,12 @@ pub struct Recording {
     /// `[recording.agc]`: level the parties when converting (off by
     /// default).
     pub agc: crate::recording::Agc,
-    /// Suppress the noise in each party's audio when converting (`RNNoise`,
-    /// before AGC; off by default).
+    /// Suppress the noise in each party's audio when converting (before
+    /// AGC; off by default).
     pub denoise: bool,
+    /// The engine that does it: `rnnoise` (the default) or `dtln` (builds
+    /// with the `dtln` feature; 8, 16 or 48 kHz recordings).
+    pub denoise_engine: crate::relay::DenoiseEngine,
 }
 
 impl Default for Recording {
@@ -518,6 +525,7 @@ impl Default for Recording {
             keep_pcap: s.keep_pcap,
             agc: s.agc,
             denoise: s.denoise,
+            denoise_engine: s.denoise_engine,
             storage: crate::recording::store::Storage::Local,
             s3: crate::recording::store::S3Config::default(),
             file_name: crate::recording::naming::DEFAULT_FILE_NAME.to_owned(),
@@ -539,6 +547,7 @@ impl Recording {
             keep_pcap: self.keep_pcap,
             agc: self.agc,
             denoise: self.denoise,
+            denoise_engine: self.denoise_engine,
         }
     }
 }
@@ -659,6 +668,8 @@ pub enum Problem {
     Batch,
     PacketBuffer,
     Recording(crate::recording::settings::Problem),
+    /// `[audio] denoise_engine` names an engine this build lacks.
+    AudioDenoiseEngine(crate::relay::DenoiseEngine),
     RecordingS3(crate::recording::store::S3Problem),
     RecordingDir,
     /// `recording.file_name` that cannot be used, and why.
@@ -772,6 +783,10 @@ impl fmt::Display for Problem {
                 f.write_str("runtime.packet_buffer: must be between 1500 and 65535 octets")
             }
             Problem::Recording(p) => write!(f, "recording.{p}"),
+            Problem::AudioDenoiseEngine(e) => write!(
+                f,
+                "audio.denoise_engine {e}: this build has no {e} engine (cargo feature `{e}`)"
+            ),
             Problem::RecordingS3(p) => write!(f, "recording.{p}"),
             Problem::RecordingDir => f.write_str(
                 "recording.dir: needed with storage = \"s3\" (files are made there, then uploaded)",
@@ -992,6 +1007,9 @@ impl Config {
         }
         self.listen_problems(&mut problems);
         self.recording_problems(&mut problems);
+        if !self.audio.denoise_engine.available() {
+            problems.push(Problem::AudioDenoiseEngine(self.audio.denoise_engine));
+        }
         self.xdp_problems(&mut problems);
         self.webui_problems(&mut problems);
         if problems.is_empty() {

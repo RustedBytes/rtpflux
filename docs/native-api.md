@@ -790,8 +790,8 @@ A request naming both is refused (`invalid`).
   `stereo` (the same mix on both). `agc` (`true` or `false`, default
   `[recording.agc] enabled`) levels the mix and each track when they are
   converted ([AGC](call-features.md#how-the-audio-is-made)); `denoise`
-  (`true` or `false`, default `[recording] denoise`) suppresses their
-  noise first. `metadata`
+  (`true`, `false`, `"rnnoise"` or `"dtln"`; default `[recording]
+  denoise` and `denoise_engine`) suppresses their noise first. `metadata`
   adds tags to `[recording.metadata]`'s. Any other option is `invalid`.
 - **Tracks.** With `tracks: true`, each participant's own input (after
   its input gain, whatever its role or mute) is also written to a file

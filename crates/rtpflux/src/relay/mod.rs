@@ -24,6 +24,7 @@ mod xsk;
 
 use crate::config::{Config, Interface, XdpMode};
 pub use calls::VideoOut;
+pub use denoise::Engine as DenoiseEngine;
 use nix::sys::eventfd::{EfdFlags, EventFd};
 use offload::{Offload, OffloadMsg};
 pub use offload::{XdpDir, XdpFlow, XdpFlows};

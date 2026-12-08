@@ -23,7 +23,7 @@ COPY crates crates
 COPY config config
 # With MP3 recordings (LAME) and S3 recording storage (rustls over ring),
 # built by the C compiler the image already has for linking.
-RUN cargo build --release --locked -p rtpflux --features mp3,s3 \
+RUN cargo build --release --locked -p rtpflux --features mp3,s3,dtln \
  && install -D -m 755 target/release/rtpflux /out/rtpflux
 
 # --- run ------------------------------------------------------------------
