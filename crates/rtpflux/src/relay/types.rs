@@ -220,6 +220,10 @@ pub struct Transcode {
     /// (`opus/48000/2/<bitrate>` in `codec: transcode` or `set`); the
     /// relay's default otherwise.
     pub bitrate: Option<u32>,
+    /// Suppress the noise in this audio (`denoise`). With `from` equal to
+    /// `to`, the leg only denoises: its audio is decoded, cleaned and
+    /// encoded again in the same codec.
+    pub denoise: bool,
 }
 
 /// One of the relay's network interfaces, by its place in the

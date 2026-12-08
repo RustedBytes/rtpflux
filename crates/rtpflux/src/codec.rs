@@ -126,6 +126,42 @@ impl Decoder {
         }
     }
 
+    /// Whether [`Self::conceal`] can rebuild lost audio (Opus).
+    #[must_use]
+    pub fn conceals(&self) -> bool {
+        matches!(self, Decoder::Opus { .. })
+    }
+
+    /// Conceal `samples` of lost audio into `out`: Opus rebuilds them from
+    /// the in-band FEC of `next` (the packet that followed the loss) when
+    /// it carries some, else extrapolates from what it decoded last. `None`
+    /// for the other codecs (their receivers conceal), or when `out` is too
+    /// short.
+    pub fn conceal(
+        &mut self,
+        next: Option<&[u8]>,
+        samples: usize,
+        out: &mut [i16],
+    ) -> Option<usize> {
+        let Decoder::Opus { decoder, pcm, .. } = self else {
+            return None;
+        };
+        if samples > out.len().min(MAX_OPUS_SAMPLES) {
+            return None;
+        }
+        let n = match next {
+            Some(p) => decoder.decode_fec(p, samples, &mut pcm[..]).ok()?,
+            None => decoder.decode(&[], samples, &mut pcm[..]).ok()?,
+        };
+        for (o, &s) in out.iter_mut().zip(pcm.get(..n)?) {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                *o = (s * 32_768.0).clamp(-32_768.0, 32_767.0) as i16;
+            }
+        }
+        Some(n)
+    }
+
     /// Decode one payload into `out`; returns the samples written, or
     /// `None` when it is malformed or `out` is too short.
     pub fn decode(&mut self, payload: &[u8], out: &mut [i16]) -> Option<usize> {
@@ -370,6 +406,16 @@ impl Encoder {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Add Opus in-band FEC for a receiver expecting `loss_percent` of
+    /// its packets lost (0 turns it off): each packet then carries a
+    /// low-bitrate copy of the one before. Other codecs have none.
+    pub fn set_fec(&mut self, loss_percent: u8) {
+        if let Encoder::Opus(o) = self {
+            o.encoder.use_inband_fec = loss_percent > 0;
+            o.encoder.packet_loss_perc = i32::from(loss_percent.min(100));
         }
     }
 

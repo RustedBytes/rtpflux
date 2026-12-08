@@ -12,6 +12,7 @@
 
 mod calls;
 mod commands;
+mod denoise;
 pub mod media_events;
 mod offload;
 pub mod repack;
@@ -39,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, sync_channel};
 use std::thread::JoinHandle;
+pub use transcode::{Audio, audio, set_audio};
 pub use types::{
     CallId, CallLeg, CallPorts, DtlsSide, DtmfEvent, DtmfXcode, Echo, ICE_PWD_LEN, ICE_UFRAG_LEN,
     IceCandidate, IceCreds, IceLegState, IcePeer, IceStart, Inbound, InterfaceId, LegStats,

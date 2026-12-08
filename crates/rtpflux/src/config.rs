@@ -42,6 +42,33 @@ pub struct Config {
     pub ice: Ice,
     #[serde(default)]
     pub ha: Ha,
+    #[serde(default)]
+    pub audio: Audio,
+}
+
+/// `[audio]`: cleaning the audio of legs the relay decodes (transcoded,
+/// or denoised with `denoise`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Audio {
+    /// Rebuild lost Opus packets (in-band FEC, else extrapolation) before
+    /// converting; packets arriving after their place was rebuilt are
+    /// dropped.
+    pub conceal_loss: bool,
+    /// The packet loss (percent, 0 to 30) the relay's Opus encoders
+    /// protect against with in-band FEC; 0 sends none.
+    pub opus_fec_loss: u8,
+}
+
+impl Audio {
+    /// The relay's form of these settings.
+    #[must_use]
+    pub fn relay(self) -> crate::relay::Audio {
+        crate::relay::Audio {
+            conceal_loss: self.conceal_loss,
+            opus_fec_loss: self.opus_fec_loss.min(30),
+        }
+    }
 }
 
 /// `[ha]`: exclusive controller ownership (fencing). When enabled, every

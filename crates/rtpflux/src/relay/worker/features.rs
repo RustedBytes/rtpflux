@@ -445,12 +445,14 @@ impl Worker {
             return Some(len);
         }
         let pkt = &self.bufs[at..at + len];
-        let passes =
-            |pt: Pt, t: &crate::relay::transcode::Transcoder| pt == t.config.from.0 || pt == Pt::CN;
+        let passes = |pt: Pt, t: &crate::relay::transcode::Transcoder| {
+            pt == t.config.from.0 || pt == Pt::CN || t.same_codec()
+        };
         match self.transcode.get(leg) {
             // Being transcoded, the receiver only knows the codec it was
             // given: the sender's own codec is converted, its telephone
-            // events and comfort noise pass, anything else is dropped.
+            // events and comfort noise pass, anything else is dropped. A
+            // leg that only denoises passes every other format as it is.
             Some(Some(t))
                 if !pkt.get(1).is_some_and(|&b| passes(Pt::of_header(b), t))
                     && !self.is_event(leg, pkt) =>

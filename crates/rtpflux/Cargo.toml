@@ -35,6 +35,7 @@ zeroize.workspace = true
 opus-rs.workspace = true
 flacenc.workspace = true
 ebur128.workspace = true
+nnnoiseless.workspace = true
 ogg.workspace = true
 mp3lame-encoder = { workspace = true, optional = true }
 rusty-s3 = { workspace = true, optional = true }

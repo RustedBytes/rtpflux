@@ -252,3 +252,11 @@ enabled = false
 target_lufs = -18
 # The most a quiet party is raised, dB (0 to 40); it is lowered at most 12.
 max_gain_db = 24
+
+# Cleaning the audio of legs the relay decodes (transcoded, or with the
+# `denoise` option). Loss concealment rebuilds lost Opus packets from the
+# next packet's in-band FEC; opus_fec_loss adds FEC to the Opus the relay
+# sends, sized for that loss (percent, 0 to 30; 0 for none).
+[audio]
+conceal_loss = false
+opus_fec_loss = 0

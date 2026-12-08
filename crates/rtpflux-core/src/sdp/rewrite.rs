@@ -31,6 +31,9 @@ pub struct Relayed<'a> {
     /// An added format with this dynamic payload type is this codec (Opus,
     /// AMR): its `a=rtpmap` (and `a=fmtp`) are written as such.
     pub dynamic: Option<(Pt, Codec)>,
+    /// An added Opus format also gets `a=fmtp:<pt> useinbandfec=1` (RFC 7587
+    /// §6.1): the relay uses the peer's in-band FEC to rebuild lost packets.
+    pub opus_fec: bool,
     /// An added format with this payload type is `telephone-event/8000`
     /// (RFC 4733), with `a=fmtp:<pt> 0-15`.
     pub telephone_event: Option<Pt>,
@@ -131,6 +134,7 @@ impl Relayed<'_> {
             unbundle: false,
             drop_rtcp_mux: false,
             dynamic: None,
+            opus_fec: false,
             telephone_event: None,
             formats: [None; 2],
             select: None,
@@ -560,6 +564,8 @@ pub(super) fn write_media_attrs(
             w.fmt(format_args!("a=rtpmap:{pt} {}\r\n", added.rtpmap()))?;
             if let Some(fmtp) = added.fmtp() {
                 w.fmt(format_args!("a=fmtp:{pt} {fmtp}\r\n"))?;
+            } else if added == Codec::Opus && relayed.opus_fec {
+                w.fmt(format_args!("a=fmtp:{pt} useinbandfec=1\r\n"))?;
             }
         }
     }

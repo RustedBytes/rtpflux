@@ -1309,11 +1309,13 @@ impl Control {
                         from: ax,
                         to: ay,
                         bitrate: None,
+                        denoise: false,
                     }),
                     Some(crate::relay::Transcode {
                         from: ay,
                         to: ax,
                         bitrate: None,
+                        denoise: false,
                     }),
                 ],
                 _ => [None, None],

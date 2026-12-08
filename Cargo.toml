@@ -45,6 +45,8 @@ opus-rs = "0.1.42"
 # Call recordings as audio files: FLAC, and Ogg (for Ogg Opus), pure Rust.
 # EBU R128 loudness (pure Rust): the meter of recording AGC (recording::agc).
 ebur128 = { version = "0.1.11", default-features = false }
+# Noise suppression of call audio (`denoise`): RNNoise in pure Rust (BSD-3-Clause).
+nnnoiseless = { version = "0.5.2", default-features = false }
 flacenc = { version = "0.5.1", default-features = false }
 ogg = "0.9.2"
 # MP3 recordings (the optional `mp3` feature): LAME, a C library (LGPL).

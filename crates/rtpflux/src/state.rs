@@ -573,6 +573,9 @@ pub struct SavedSide {
     /// The Opus encoder's bitrate of that transcoding, if set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcode_bitrate: Option<u32>,
+    /// That leg also suppresses noise (`denoise`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transcode_denoise: bool,
     /// Not RTP (T.38's UDPTL): datagrams relayed as they are.
     #[serde(default)]
     pub opaque: bool,
@@ -702,6 +705,7 @@ impl SavedSide {
                 .transcode
                 .map(|t| (t.from.1.name().to_owned(), t.to.1.name().to_owned())),
             transcode_bitrate: side.transcode.and_then(|t| t.bitrate),
+            transcode_denoise: side.transcode.is_some_and(|t| t.denoise),
             opaque: side.opaque,
             dtmf_xcode: side.dtmf_xcode.map(|x| {
                 (
@@ -828,6 +832,7 @@ impl SavedSide {
                         from: (from, codec(names.map(|n| &n.0), from)?),
                         to: (to, codec(names.map(|n| &n.1), to)?),
                         bitrate: self.transcode_bitrate,
+                        denoise: self.transcode_denoise,
                     })
                 }
                 None => None,
@@ -954,6 +959,7 @@ mod tests {
                 from: (pt(111), Codec::Opus),
                 to: (pt(8), Codec::Pcma),
                 bitrate: None,
+                denoise: false,
             }),
             opaque: true,
             dtmf_xcode: Some(DtmfXcode {

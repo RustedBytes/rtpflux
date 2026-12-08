@@ -3,6 +3,19 @@
 //! where the codecs' audio rates differ, encode. Opus runs at the other
 //! codec's rate (8 or 16 kHz).
 //!
+//! On the PCM path the audio can also be cleaned:
+//!
+//! - **Noise suppression** (`denoise`, per call): `RNNoise` on the decoded
+//!   audio ([`super::denoise`]). A leg that converts nothing (`from` equal
+//!   to `to`) but denoises takes this path too, in its own codec.
+//! - **Loss concealment** (`[audio] conceal_loss`): when packets of an Opus
+//!   stream are missing (one to three, by sequence number), the decoder
+//!   rebuilds the last of them from the in-band FEC of the packet that
+//!   followed, and extrapolates the others; they go out in front of that
+//!   packet's audio, in one packet starting at the first lost one's
+//!   timestamp. A packet arriving after its place was concealed is
+//!   dropped. Other codecs are left to the receiver's concealment.
+//!
 //! Each transcoding leg owns its codec state, made when the leg is set up;
 //! a packet is converted in place in its buffer with no allocation (AMR's
 //! payload packing aside). Only packets of the transcoded payload type
@@ -12,8 +25,39 @@
 //! and the marker bit stay.
 
 use super::Transcode;
+use super::denoise::Denoiser;
 use crate::codec::{self, Decoder, Encoder, MAX_SAMPLES, Resampler};
 use rtpflux_core::g711;
+use std::sync::OnceLock;
+
+/// Most packets in a row rebuilt by loss concealment.
+const MAX_LOST: usize = 3;
+/// A packet this many sequence numbers behind the last one (or fewer) is
+/// late; further behind, the stream restarted.
+const LATE_WINDOW: i16 = 100;
+
+/// The relay-wide audio settings (`[audio]`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Audio {
+    /// Rebuild lost Opus packets on decoded legs.
+    pub conceal_loss: bool,
+    /// The loss (percent) the relay's Opus encoders protect against with
+    /// in-band FEC; 0 for none.
+    pub opus_fec_loss: u8,
+}
+
+static AUDIO: OnceLock<Audio> = OnceLock::new();
+
+/// Set the audio settings, once at start-up (later calls are ignored).
+pub fn set_audio(audio: Audio) {
+    let _ = AUDIO.set(audio);
+}
+
+/// The audio settings in force.
+#[must_use]
+pub fn audio() -> Audio {
+    AUDIO.get().copied().unwrap_or_default()
+}
 
 /// The state of one transcoding leg.
 pub(super) struct Transcoder {
@@ -32,11 +76,18 @@ enum Path {
     Pcm(Box<Pcm>),
 }
 
-/// Decode, resample, encode.
+/// Decode, clean, resample, encode.
 struct Pcm {
     decoder: Decoder,
     encoder: Encoder,
     resampler: Option<Resampler>,
+    denoiser: Option<Denoiser>,
+    /// Loss concealment on (and the decoder can conceal).
+    conceal: bool,
+    /// The last packet decoded: SSRC, sequence number, samples.
+    last: Option<(rtpflux_core::rtp::Ssrc, u16, usize)>,
+    /// Input RTP clock ticks per decoded sample.
+    ticks: u32,
     decoded: [i16; MAX_SAMPLES],
     resampled: [i16; MAX_SAMPLES],
 }
@@ -51,38 +102,55 @@ impl core::fmt::Debug for Transcoder {
 
 impl Transcoder {
     /// The state for `config`; `None` when it is not a conversion the
-    /// relay makes (the same codec, or one this build lacks), or a codec
-    /// refuses.
+    /// relay makes (the same codec without `denoise`, or one this build
+    /// lacks), or a codec refuses.
     pub(super) fn new(config: Transcode) -> Option<Self> {
+        Self::with(config, audio())
+    }
+
+    /// [`Self::new`] with the audio settings `audio`.
+    pub(super) fn with(config: Transcode, audio: Audio) -> Option<Self> {
         let (from, to) = (config.from.1, config.to.1);
-        if from == to || !codec::supported(from) || !codec::supported(to) {
+        if (from == to && !config.denoise) || !codec::supported(from) || !codec::supported(to) {
             return None;
         }
-        let path = match (from.static_pt(), to.static_pt()) {
-            (Some(a), Some(b)) if g711::converter(a, b).is_some() => {
-                Path::Table(g711::converter(a, b)?)
+        let table = match (from.static_pt(), to.static_pt()) {
+            (Some(a), Some(b)) if from != to && !config.denoise => g711::converter(a, b),
+            _ => None,
+        };
+        let path = if let Some(t) = table {
+            Path::Table(t)
+        } else {
+            // Opus takes the other side's rate (wideband when it is
+            // Opus too).
+            let from_rate = codec::rate(from, codec::rate(to, 16_000));
+            let to_rate = codec::rate(to, from_rate);
+            let resampler = if from_rate == to_rate {
+                None
+            } else {
+                Some(Resampler::new(from_rate, to_rate)?)
+            };
+            let mut encoder = Encoder::new(to, to_rate)?;
+            if let Some(bps) = config.bitrate {
+                encoder.set_bitrate(bps);
             }
-            _ => {
-                // Opus takes the other side's rate.
-                let from_rate = codec::rate(from, codec::rate(to, 8000));
-                let to_rate = codec::rate(to, from_rate);
-                let resampler = if from_rate == to_rate {
-                    None
+            encoder.set_fec(audio.opus_fec_loss);
+            let decoder = Decoder::new(from, from_rate)?;
+            Path::Pcm(Box::new(Pcm {
+                conceal: audio.conceal_loss && decoder.conceals(),
+                ticks: (from.clock() / decoder.rate()).max(1),
+                decoder,
+                encoder,
+                resampler,
+                denoiser: if config.denoise {
+                    Denoiser::new(from_rate)
                 } else {
-                    Some(Resampler::new(from_rate, to_rate)?)
-                };
-                let mut encoder = Encoder::new(to, to_rate)?;
-                if let Some(bps) = config.bitrate {
-                    encoder.set_bitrate(bps);
-                }
-                Path::Pcm(Box::new(Pcm {
-                    decoder: Decoder::new(from, from_rate)?,
-                    encoder,
-                    resampler,
-                    decoded: [0; MAX_SAMPLES],
-                    resampled: [0; MAX_SAMPLES],
-                }))
-            }
+                    None
+                },
+                last: None,
+                decoded: [0; MAX_SAMPLES],
+                resampled: [0; MAX_SAMPLES],
+            }))
         };
         let (cf, ct) = (from.clock(), to.clock());
         Some(Transcoder {
@@ -92,6 +160,11 @@ impl Transcoder {
             up: ct > cf,
             ts: None,
         })
+    }
+
+    /// Whether it only cleans the audio, in the same codec.
+    pub(super) fn same_codec(&self) -> bool {
+        self.config.from.1 == self.config.to.1
     }
 
     /// The output timestamp of `ts`: to a faster clock, multiplied
@@ -119,29 +192,62 @@ impl Transcoder {
 
     /// Convert the RTP packet `buf[..len]` in place (`buf` is its whole
     /// buffer); returns the new length, or `None` to drop it (malformed,
-    /// undecodable, or of a length that splits into no frames of the
-    /// target codec).
+    /// undecodable, late after its place was concealed, or of a length
+    /// that splits into no frames of the target codec).
     pub(super) fn packet(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
-        let (start, payload_len, ts) = match rtpflux_core::rtp::Packet::parse(buf.get(..len)?) {
-            // An empty payload has nothing to convert: dropped.
-            Ok(p) if p.payload().is_empty() => return None,
-            Ok(p) if p.payload_type() == self.config.from.0 => (
-                p.as_bytes().len() - p.payload().len() - p.padding(),
-                p.payload().len(),
-                p.timestamp(),
-            ),
-            Ok(_) => return Some(len),
-            Err(_) => return None,
-        };
+        let (start, payload_len, mut ts, seq, ssrc) =
+            match rtpflux_core::rtp::Packet::parse(buf.get(..len)?) {
+                // An empty payload has nothing to convert: dropped.
+                Ok(p) if p.payload().is_empty() => return None,
+                Ok(p) if p.payload_type() == self.config.from.0 => (
+                    p.as_bytes().len() - p.payload().len() - p.padding(),
+                    p.payload().len(),
+                    p.timestamp(),
+                    p.sequence(),
+                    p.ssrc(),
+                ),
+                Ok(_) => return Some(len),
+                Err(_) => return None,
+            };
         let out_len = match &mut self.path {
             Path::Table(table) => {
                 g711::transcode(table, buf.get_mut(start..start + payload_len)?);
                 payload_len
             }
             Path::Pcm(p) => {
-                let n = p
-                    .decoder
-                    .decode(buf.get(start..start + payload_len)?, &mut p.decoded)?;
+                let payload = buf.get(start..start + payload_len)?;
+                let mut n = 0;
+                if p.conceal
+                    && let Some((last_ssrc, last_seq, samples)) = p.last
+                    && last_ssrc == ssrc
+                {
+                    #[allow(clippy::cast_possible_wrap)]
+                    let ahead = seq.wrapping_sub(last_seq) as i16;
+                    if (-LATE_WINDOW..=0).contains(&ahead) {
+                        return None;
+                    }
+                    let lost = usize::try_from(ahead - 1).unwrap_or(0);
+                    if (1..=MAX_LOST).contains(&lost) && (lost + 1) * samples <= MAX_SAMPLES {
+                        for k in 1..=lost {
+                            let next = (k == lost).then_some(payload);
+                            if let Some(m) = p.decoder.conceal(next, samples, &mut p.decoded[n..]) {
+                                n += m;
+                            } else {
+                                n = 0;
+                                break;
+                            }
+                        }
+                        // From the first lost packet's timestamp.
+                        let back = u32::try_from(n).ok()?.wrapping_mul(p.ticks);
+                        ts = ts.wrapping_sub(back);
+                    }
+                }
+                let m = p.decoder.decode(payload, &mut p.decoded[n..])?;
+                p.last = Some((ssrc, seq, m));
+                let n = n + m;
+                if let Some(d) = &mut p.denoiser {
+                    d.process(&mut p.decoded[..n]);
+                }
                 let pcm = match &mut p.resampler {
                     Some(r) => {
                         let m = r.process(&p.decoded[..n], &mut p.resampled)?;
@@ -211,6 +317,7 @@ mod tests {
                 from: (pt(0), Codec::Pcmu),
                 to,
                 bitrate: None,
+                denoise: false,
             })
             .unwrap();
             let mut p = rtp(0, 160, &[]);
@@ -228,6 +335,7 @@ mod tests {
                 from,
                 to,
                 bitrate: None,
+                denoise: false,
             })
             .unwrap()
         };
@@ -275,6 +383,7 @@ mod tests {
             from: (pt(111), Codec::Opus),
             to: (pt(8), Codec::Pcma),
             bitrate: None,
+            denoise: false,
         })
         .unwrap();
         let first = u32::MAX - 959;
@@ -293,6 +402,7 @@ mod tests {
                 from,
                 to,
                 bitrate: None,
+                denoise: false,
             })
             .unwrap()
         };
@@ -323,6 +433,7 @@ mod tests {
                 from,
                 to,
                 bitrate: None,
+                denoise: false,
             })
             .unwrap()
         };
@@ -358,6 +469,7 @@ mod tests {
             from: (pt(9), Codec::G722),
             to: (pt(111), Codec::Opus),
             bitrate: None,
+            denoise: false,
         })
         .unwrap();
         let mut p = rtp(9, 100, &[0x55; 160]);
@@ -370,6 +482,7 @@ mod tests {
                 from: (pt(9), Codec::G722),
                 to: (pt(9), Codec::G722),
                 bitrate: None,
+                denoise: false,
             })
             .is_none()
         );
@@ -379,6 +492,7 @@ mod tests {
                     from: (pt(0), Codec::Pcmu),
                     to: (pt(96), Codec::Amr),
                     bitrate: None,
+                    denoise: false,
                 })
                 .is_none()
             );
@@ -391,11 +505,172 @@ mod tests {
             from: (pt(0), Codec::Pcmu),
             to: (pt(8), Codec::Pcma),
             bitrate: None,
+            denoise: false,
         })
         .unwrap();
         let mut p = rtp(0, 9, &[0xff; 160]);
         assert_eq!(x.packet(&mut p, 172), Some(172));
         assert_eq!((p[1], p[12]), (8, g711::linear_to_alaw(0)));
         assert_eq!(&p[4..8], &9u32.to_be_bytes());
+    }
+
+    fn rtp_seq(pt: u8, seq: u16, ts: u32, payload: &[u8]) -> Vec<u8> {
+        let mut p = rtp(pt, ts, payload);
+        p[2..4].copy_from_slice(&seq.to_be_bytes());
+        p
+    }
+
+    fn timestamp_of(p: &[u8]) -> u32 {
+        u32::from_be_bytes([p[4], p[5], p[6], p[7]])
+    }
+
+    /// An Opus stream with in-band FEC loses a packet: the next one comes
+    /// out twice as long, from the lost one's timestamp, with the tone in
+    /// both halves; the lost one arriving late is dropped.
+    #[test]
+    fn lost_opus_packets_are_rebuilt_from_fec() {
+        let on = Audio {
+            conceal_loss: true,
+            opus_fec_loss: 20,
+        };
+        let mut enc = Transcoder::with(
+            Transcode {
+                from: (pt(0), Codec::Pcmu),
+                to: (pt(111), Codec::Opus),
+                bitrate: None,
+                denoise: false,
+            },
+            on,
+        )
+        .unwrap();
+        let mut dec = Transcoder::with(
+            Transcode {
+                from: (pt(111), Codec::Opus),
+                to: (pt(0), Codec::Pcmu),
+                bitrate: None,
+                denoise: false,
+            },
+            on,
+        )
+        .unwrap();
+        let mut late = None;
+        for frame in 0..40u16 {
+            let ts = 160 * u32::from(frame);
+            let mut p = rtp_seq(0, frame, ts, &tone(usize::from(frame)));
+            let n = enc.packet(&mut p, 12 + 160).expect("encoded");
+            if frame == 30 {
+                late = Some(p[..n].to_vec());
+                continue;
+            }
+            let out = dec.packet(&mut p, n).expect("decoded");
+            if frame == 31 {
+                assert_eq!(out, 12 + 320, "the lost packet and this one");
+                assert_eq!(timestamp_of(&p), 160 * 30);
+                let lost = &p[12..12 + 160];
+                let own = &p[12 + 160..12 + 320];
+                let want = energy(&tone(30));
+                for half in [lost, own] {
+                    let ratio = energy(half) / want;
+                    assert!((0.3..3.0).contains(&ratio), "{ratio}");
+                }
+            } else if frame > 1 {
+                assert_eq!(out, 12 + 160);
+                assert_eq!(timestamp_of(&p), ts);
+            }
+        }
+        let mut p = late.unwrap();
+        let n = p.len();
+        p.resize(1500, 0);
+        assert_eq!(dec.packet(&mut p, n), None, "late: its place was filled");
+    }
+
+    /// Without `conceal_loss`, a gap stays a gap and late packets pass.
+    #[test]
+    fn without_concealment_nothing_is_rebuilt() {
+        let mut enc = Transcoder::with(
+            Transcode {
+                from: (pt(0), Codec::Pcmu),
+                to: (pt(111), Codec::Opus),
+                bitrate: None,
+                denoise: false,
+            },
+            Audio::default(),
+        )
+        .unwrap();
+        let mut dec = Transcoder::with(
+            Transcode {
+                from: (pt(111), Codec::Opus),
+                to: (pt(0), Codec::Pcmu),
+                bitrate: None,
+                denoise: false,
+            },
+            Audio::default(),
+        )
+        .unwrap();
+        let mut packets = Vec::new();
+        for frame in 0..4u16 {
+            let mut p = rtp_seq(0, frame, 160 * u32::from(frame), &tone(usize::from(frame)));
+            let n = enc.packet(&mut p, 12 + 160).unwrap();
+            packets.push((p, n));
+        }
+        let (mut p, n) = packets[3].clone();
+        assert_eq!(dec.packet(&mut p, n), Some(12 + 160));
+        let (mut p, n) = packets[1].clone();
+        assert_eq!(dec.packet(&mut p, n), Some(12 + 160));
+    }
+
+    /// A G.711 leg that only denoises: the same codec and timestamps out,
+    /// steady noise taken down; other payload types pass untouched.
+    #[test]
+    fn denoise_only_legs_keep_their_codec() {
+        assert!(
+            Transcoder::new(Transcode {
+                from: (pt(8), Codec::Pcma),
+                to: (pt(8), Codec::Pcma),
+                bitrate: None,
+                denoise: false,
+            })
+            .is_none(),
+            "nothing to do"
+        );
+        let mut x = Transcoder::new(Transcode {
+            from: (pt(8), Codec::Pcma),
+            to: (pt(8), Codec::Pcma),
+            bitrate: None,
+            denoise: true,
+        })
+        .unwrap();
+        assert!(x.same_codec());
+        // Low-pass noise, as in `denoise`'s tests.
+        let (mut seed, mut prev) = (1u32, 0.0f64);
+        let mut before = 0.0;
+        let mut after = 0.0;
+        for frame in 0..150u32 {
+            let noise: Vec<u8> = (0..160)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let u = f64::from(seed >> 8) / f64::from(1u32 << 24) - 0.5;
+                    prev = 0.9 * prev + 0.8 * u * 2000.0;
+                    #[allow(clippy::cast_possible_truncation)]
+                    g711::linear_to_alaw(prev as i16)
+                })
+                .collect();
+            let mut p = rtp(8, frame * 160, &noise);
+            assert_eq!(x.packet(&mut p, 12 + 160), Some(12 + 160));
+            assert_eq!((p[1], timestamp_of(&p)), (8, frame * 160));
+            if frame >= 100 {
+                let e = |c: &[u8]| {
+                    c.iter()
+                        .map(|&c| f64::from(g711::alaw_to_linear(c)).powi(2))
+                        .sum::<f64>()
+                };
+                before += e(&noise);
+                after += e(&p[12..12 + 160]);
+            }
+        }
+        assert!(after < before / 10.0, "{before} -> {after}");
+        let mut p = rtp(0, 5, &[0x55; 160]);
+        assert_eq!(x.packet(&mut p, 12 + 160), Some(12 + 160));
+        assert_eq!((p[1], p[12]), (0, 0x55));
     }
 }

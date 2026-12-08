@@ -237,6 +237,7 @@ impl Control {
                             from,
                             to,
                             bitrate: None,
+                            denoise: false,
                         };
                         (Some(t(ax, ay)), Some(t(ay, ax)))
                     } else {

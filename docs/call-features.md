@@ -611,6 +611,56 @@ Details:
   are kept.
 - Telephone events (DTMF) and RTCP are passed through unconverted.
 
+## Noise suppression
+
+With `denoise` in the offer (`offerer`, `answerer` or `both`; the flag
+`denoise` alone is both), the relay suppresses the background noise in
+what that party sends: fans, traffic, an office. It runs RNNoise
+(`nnnoiseless`, a pure-Rust port of Xiph's recurrent network) on the
+decoded audio, in 10 ms frames at 48 kHz; 8 and 16 kHz audio is raised to
+48 kHz and brought back by low-pass filters.
+
+- A transcoded leg denoises between decoding and encoding. A leg that is
+  not transcoded is decoded, denoised and encoded again in its own codec
+  (the answer's first one); its other formats (telephone events, comfort
+  noise, a second codec) pass as they are.
+- The audio lags by about 11 ms more (RNNoise's overlap and the filters).
+- Only packets of whole 10 ms pass through RNNoise; 2.5 and 5 ms Opus
+  packets are relayed as they are.
+- Steady noise is taken down by 30 dB or more; voice stays. Loud white
+  noise is kept (it resembles fricatives), but real background noise is
+  rarely white.
+- Each denoised leg costs CPU: count roughly what an Opus encoder costs.
+  It is set per call, so it can be kept to the legs that need it (a
+  caller on a carrier trunk, not a browser that cleans its own
+  microphone).
+- The call leaves the [XDP fast path](xdp.md), as with transcoding.
+
+The setting comes from each offer: a re-offer without `denoise` turns it
+off.
+
+## Loss concealment
+
+With `[audio] conceal_loss = true`, a decoded leg (transcoded, or
+denoised) rebuilds lost Opus packets before converting them:
+
+- When one to three packets are missing (by sequence number), the
+  decoder rebuilds the last of them from the in-band FEC that the next
+  packet carries (RFC 6716 §2.1.7; browsers send it when the SDP has
+  `useinbandfec=1`, which the relay then writes into the Opus it adds),
+  and extrapolates the earlier ones. They go out together with that
+  packet, in one packet that starts at the first lost one's timestamp.
+- A packet that arrives after its place was rebuilt is dropped.
+- Longer gaps and other codecs are left to the receiver, whose own
+  jitter buffer and concealment handle them.
+
+So a browser on a lossy network sending Opus to a G.711 trunk reaches the
+trunk without holes. The relay has no jitter buffer of its own: both
+ends have one, and another in the middle would only add delay.
+
+`[audio] opus_fec_loss` protects the other direction: the relay's Opus
+encoders add in-band FEC, sized for that loss, for the receiver to use.
+
 ## RTCP statistics
 
 Endpoints send RTCP reports about the media they receive. rtpflux reads

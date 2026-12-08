@@ -84,7 +84,9 @@ ways (`relay/worker/connect.rs`). Codecs are converted when they differ
 | Tone generation (DTMF, in-band) | `relay/worker/tones.rs` | yes |
 | Two-party mix | `recording/mix.rs` | no (offline, after the call) |
 | Fixed-capacity FIFO | `rtpflux-core/src/ring.rs` | yes (unused by the daemon) |
-| Jitter buffer, reordering, PLC, VAD, gain, N-party mixer | none | — |
+| Noise suppression (`denoise`) | `relay/denoise.rs`, RNNoise (`nnnoiseless`) at 48 kHz | yes (the FFT's scratch is allocated once per worker thread) |
+| Loss concealment of Opus (FEC, PLC; late packets dropped) | `relay/transcode.rs`, `[audio] conceal_loss` | yes |
+| Jitter buffer, VAD, gain, N-party mixer | none | — |
 
 Announcements are G.711 frames of 20 ms, paced by the worker
 (`relay/play.rs`, `relay/worker/features.rs`).

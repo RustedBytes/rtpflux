@@ -103,11 +103,13 @@ impl CodecPlan {
                 from: (self.b_pt, self.b),
                 to: (self.a_pt, self.a),
                 bitrate: bitrate(self.a, 0),
+                denoise: false,
             },
             super::Transcode {
                 from: (self.a_pt, self.a),
                 to: (self.b_pt, self.b),
                 bitrate: bitrate(self.b, 1),
+                denoise: false,
             },
         )
     }

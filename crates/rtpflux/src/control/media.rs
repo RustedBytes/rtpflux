@@ -46,6 +46,9 @@ pub(super) struct MediaState {
     /// The packet time (ms) the relay repacketises to towards A and
     /// towards B (`ptime`, `ptime-reverse`), from the latest offer.
     pub(super) ptime: [Option<u16>; 2],
+    /// Noise suppression of what A sends and of what B sends (`denoise`),
+    /// from the latest offer.
+    pub(super) denoise: [bool; 2],
     /// The relay's ICE-lite credentials towards A and towards B.
     pub(super) ice_a: Option<IceCreds>,
     pub(super) ice_b: Option<IceCreds>,
@@ -312,6 +315,7 @@ impl MediaState {
             b_setup: Setup::Actpass,
             a_actpass: true,
             ptime: [None; 2],
+            denoise: [false; 2],
             ice_a: a_side.ice,
             ice_b: b_side.ice,
             a_dtls: a_side.dtls,
@@ -366,6 +370,7 @@ impl MediaState {
         self.b_setup = Setup::Actpass;
         self.a_actpass = true;
         self.ptime = [None; 2];
+        self.denoise = [false; 2];
         self.a_tag = 1;
         self.flipped = !self.flipped;
     }
@@ -398,6 +403,38 @@ impl MediaState {
         };
         self.a_formats = toward_a;
         xcode
+    }
+
+    /// The conversions of what B sends (for A) and of what A sends (for
+    /// B), with `denoise` applied: a side to denoise that is not
+    /// transcoded gets a conversion to its own codec.
+    pub(super) fn conversions(
+        &self,
+        xcode: Option<CodecPlan>,
+    ) -> [Option<crate::relay::Transcode>; 2] {
+        let plain = xcode.map(CodecPlan::transcodes);
+        let mut out = [plain.map(|p| p.0), plain.map(|p| p.1)];
+        // B's audio, then A's.
+        for (t, (on, audio)) in out.iter_mut().zip([
+            (self.denoise[1], self.audio[1]),
+            (self.denoise[0], self.audio[0]),
+        ]) {
+            if !on {
+                continue;
+            }
+            match t {
+                Some(t) => t.denoise = true,
+                None => {
+                    *t = audio.map(|a| crate::relay::Transcode {
+                        from: a,
+                        to: a,
+                        bitrate: None,
+                        denoise: true,
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// Settle DTMF transcoding from B's answer `m` (after the codecs): what
@@ -504,6 +541,7 @@ impl MediaState {
                 },
             ],
             dynamic: self.codec.and_then(|c| c.dynamic()[1]),
+            opus_fec: crate::relay::audio().conceal_loss,
             telephone_event: match self.dtmf_plan {
                 Some(DtmfPlan::Offered(pt)) => Some(pt),
                 _ => None,
@@ -562,6 +600,7 @@ impl MediaState {
             unbundle: self.b_bundled(),
             formats: [self.a_formats, self.te_toward_a],
             dynamic: self.codec.and_then(|c| c.dynamic()[0]),
+            opus_fec: crate::relay::audio().conceal_loss,
             telephone_event: match self.te_toward_a {
                 Some(FormatEdit::Append(pt)) => Some(pt),
                 _ => None,

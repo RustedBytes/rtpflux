@@ -737,6 +737,7 @@ Flags go in the `flags` list.
 | `DTLS-fingerprint` | `SHA-1`, `SHA-224`, `SHA-256`, `SHA-384`, `SHA-512` | The hash of the relay's `a=fingerprint` (default: SHA-256 in an offer, the offerer's own hash in an answer) |
 | `ptime` | milliseconds (integer or string), a multiple of 10 from 10 to 200 | The packet time of the answerer's leg: its offer gets `a=ptime` with this value, and the relay regroups the offerer's audio into packets of it. The offerer keeps its own packet time (its `a=ptime`, else 20 ms): what the answerer sends is regrouped back. G.711, G.722 and G.729 are repacketised (after any transcoding), and Opus is decoded and encoded again in packets of one frame (the longest of 10, 20, 40 or 60 ms not over the packet time); other codecs pass as they are, with a `warning`. |
 | `ptime-reverse` | as `ptime` | The same for the offerer's leg: its answer gets `a=ptime` with this value. |
+| `denoise` | `offerer`, `answerer` or `both` (or flags `denoise-<value>`; the flag `denoise` alone is `both`) | Suppress the noise in what that party sends (RNNoise); see [Noise suppression](call-features.md#noise-suppression). Read from each `offer`: a re-offer without it turns it off. |
 | `rtcp-mux` | list of `offer`, `require`, `demux`, `accept`, `reject` (or flags `rtcp-mux-<value>`) | Where RTCP is multiplexed on the RTP port; see [rtcp-mux](media.md#rtcp-mux). Read from the `offer`. |
 
 ## Using rtpflux with a SIP proxy

@@ -89,6 +89,7 @@ impl Control {
         let xcode = st
             .settle_codecs(m)
             .map(|c| super::media::answered_amr(c, m));
+        let [b_transcode, a_transcode] = st.conversions(xcode);
         if st.ptime.iter().any(Option::is_some)
             && let Some(&pt) = m.payload_types.as_slice().first()
             && !crate::relay::repack::repacketises(pt)
@@ -114,14 +115,13 @@ impl Control {
             repack: repack(st.ptime[0], b_opus),
             ice: st.ice_b,
             dtls: b_dtls,
-            transcode: xcode.map(|c| c.transcodes().0),
+            transcode: b_transcode,
             dtmf_xcode: b_dtmf,
             ..Self::side(toward_b, m, opt, b)
         };
         self.relay
             .update_side(st.ports.id, st.leg(Party::B), &b_side)
             .map_err(Error::from)?;
-        let a_transcode = xcode.map(|c| c.transcodes().1);
         if (!st.a_bundled() && mux != st.mux)
             || a_transcode != st.a_side.transcode
             || a_dtmf != st.a_side.dtmf_xcode

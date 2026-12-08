@@ -259,6 +259,9 @@ pub(super) struct Opts {
     /// and of the offerer's leg; the relay repacketises to it.
     pub(super) ptime: Option<u16>,
     pub(super) ptime_reverse: Option<u16>,
+    /// `denoise`: suppress the noise in what the offerer sends, and in
+    /// what the answerer sends.
+    pub(super) denoise: [bool; 2],
     /// `address-family`: the answerer's side is IPv6 (`IP6`) or IPv4.
     pub(super) address_family: Option<bool>,
     /// `media echo`: (towards the receiver of this message, towards its
@@ -283,6 +286,27 @@ fn ptime_opt(d: &Dict<'_>, key: &str) -> Result<Option<u16>, Error> {
             crate::relay::repack::MAX_MS
         ))),
     }
+}
+
+/// `denoise`: the flag alone for both parties, or the option (or flags
+/// `denoise-<who>`) naming `offerer`, `answerer` or `both`.
+fn denoise_opt(d: &Dict<'_>) -> Result<[bool; 2], Error> {
+    let mut out = [list_contains(d, b"flags", b"denoise"); 2];
+    for v in values(d, b"denoise") {
+        match v {
+            b"offerer" | b"caller" => out[0] = true,
+            b"answerer" | b"callee" => out[1] = true,
+            b"both" | b"yes" | b"on" => out = [true; 2],
+            b"no" | b"off" => {}
+            _ => {
+                return Err(Error::unsupported(format!(
+                    "denoise {}: offerer, answerer or both",
+                    String::from_utf8_lossy(v)
+                )));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The values of option `key` (a list or a string of words) and of the
@@ -586,6 +610,7 @@ const KNOWN_KEYS: &[&[u8]] = &[
     b"DTLS-reverse",
     b"ptime",
     b"ptime-reverse",
+    b"denoise",
     b"address-family",
     b"media-address",
     b"sdp-attr",
@@ -619,6 +644,7 @@ const KNOWN_FLAGS: &[&[u8]] = &[
     b"no-rtcp-attribute",
     b"full-rtcp-attribute",
     b"force-increment-sdp-version",
+    b"denoise",
 ];
 
 /// Flag prefixes rtpflux reads (the rest of the flag is a value).
@@ -633,6 +659,7 @@ const KNOWN_FLAG_PREFIXES: &[&[u8]] = &[
     b"codec-consume-",
     b"codec-ignore-",
     b"rtcp-mux-",
+    b"denoise-",
 ];
 
 /// `replace` items (also as `replace-<item>` flags): `session-connection`
@@ -982,6 +1009,7 @@ pub(super) fn opts(d: &Dict<'_>) -> Result<Opts, Error> {
         rtcp_mux: mux_policy(d)?,
         ptime: ptime_opt(d, "ptime")?,
         ptime_reverse: ptime_opt(d, "ptime-reverse")?,
+        denoise: denoise_opt(d)?,
         address_family: address_family(d)?,
         media_echo: media_echo(d)?,
         media_address: media_address(d)?,
@@ -1015,6 +1043,22 @@ mod tests {
             panic!("not a dictionary")
         };
         opts(&d)
+    }
+
+    #[test]
+    fn denoise_by_party() {
+        assert_eq!(of(b"de").unwrap().denoise, [false; 2]);
+        assert_eq!(of(b"d5:flagsl7:denoiseee").unwrap().denoise, [true; 2]);
+        assert_eq!(
+            of(b"d5:flagsl15:denoise-offereree").unwrap().denoise,
+            [true, false]
+        );
+        assert_eq!(of(b"d7:denoise8:answerere").unwrap().denoise, [false, true]);
+        assert_eq!(of(b"d7:denoise4:bothe").unwrap().denoise, [true; 2]);
+        assert_eq!(
+            of(b"d7:denoise4:loude").unwrap_err().to_string(),
+            "unsupported option denoise loud: offerer, answerer or both"
+        );
     }
 
     #[test]
