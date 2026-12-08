@@ -49,6 +49,7 @@ ebur128 = { version = "0.1.11", default-features = false }
 nnnoiseless = { version = "0.5.2", default-features = false }
 tract-onnx = { version = "0.23.11", default-features = false }
 realfft = "3.5.0"
+fast-audio-resampler = { version = "0.4.1", default-features = false }
 flacenc = { version = "0.5.1", default-features = false }
 ogg = "0.9.2"
 # MP3 recordings (the optional `mp3` feature): LAME, a C library (LGPL).

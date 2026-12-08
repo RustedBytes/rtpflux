@@ -280,50 +280,10 @@ fn decode_unguarded(bytes: &[u8]) -> Result<(u32, Vec<f32>), MediaError> {
     Ok((rate, mono))
 }
 
-/// Resample `x` (at `rate`) to 8 kHz: windowed-sinc interpolation, low-pass
-/// below 3.8 kHz (and below the input's own band), so that nothing above
-/// the telephone band folds back.
+/// Resample `x` (at `rate`) to 8 kHz ([`crate::resample::whole`]: its
+/// low-pass keeps nothing above the telephone band to fold back).
 fn resample_to_8k(input: &[f32], rate: u32) -> Vec<f32> {
-    use std::f64::consts::PI;
-    if rate == 8000 {
-        return input.to_vec();
-    }
-    let rate = f64::from(rate);
-    let cutoff = 3800f64.min(rate / 2.0 * 0.95) / rate; // cycles per input sample
-    let half = (8.0 / cutoff).ceil() / 2.0; // taps each side, in input samples
-    let step = rate / 8000.0;
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let count = (input.len() as f64 / step).floor() as usize;
-    let mut out = Vec::with_capacity(count);
-    for index in 0..count {
-        #[allow(clippy::cast_precision_loss)]
-        let at = index as f64 * step;
-        #[allow(clippy::cast_possible_truncation)]
-        let (first, last) = ((at - half).ceil() as i64, (at + half).floor() as i64);
-        let mut acc = 0f64;
-        for tap in first..=last {
-            let Some(&sample) = usize::try_from(tap).ok().and_then(|t| input.get(t)) else {
-                continue;
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let dist = at - tap as f64;
-            let arg = 2.0 * cutoff * dist;
-            let sinc = if arg.abs() < 1e-9 {
-                1.0
-            } else {
-                (PI * arg).sin() / (PI * arg)
-            };
-            let window = 0.5 + 0.5 * (PI * dist / half).cos();
-            acc += f64::from(sample) * 2.0 * cutoff * sinc * window;
-        }
-        #[allow(clippy::cast_possible_truncation)]
-        out.push(acc as f32);
-    }
-    out
+    crate::resample::whole(input, rate, 8000)
 }
 
 #[cfg(test)]

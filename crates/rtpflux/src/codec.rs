@@ -524,106 +524,31 @@ fn amr_wb_packet(
     Some(bytes.len())
 }
 
-/// Taps of the half-band filter (odd).
-const TAPS: usize = 31;
-
-/// 8 ⇄ 16 kHz conversion of one stream: a windowed-sinc half-band low-pass
-/// at 4 kHz, applied after zero-stuffing (up) or before dropping every
-/// other sample (down). It keeps its history between packets, so a
-/// stream's packets join without clicks. No allocation.
+/// 8 ⇄ 16 kHz conversion of one stream ([`crate::resample`]: a half-band
+/// FIR). It keeps its history between packets, so a stream's packets join
+/// without clicks.
 #[derive(Debug, Clone)]
-pub struct Resampler {
-    up: bool,
-    taps: [f32; TAPS],
-    history: [f32; TAPS],
-}
+pub struct Resampler(crate::resample::Resampler);
 
 impl Resampler {
     /// From `from` Hz to `to` Hz: `None` unless one is 8000 and the other
     /// 16000.
     #[must_use]
     pub fn new(from: u32, to: u32) -> Option<Self> {
-        let up = match (from, to) {
-            (8000, 16_000) => true,
-            (16_000, 8000) => false,
-            _ => return None,
-        };
-        let mut taps = [0f32; TAPS];
-        #[allow(clippy::cast_precision_loss)]
-        let center = (TAPS - 1) as f64 / 2.0;
-        let mut sum = 0.0;
-        let mut raw = [0f64; TAPS];
-        for (i, t) in raw.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss)]
-            let x = i as f64 - center;
-            // Cut-off at a quarter of the high rate (4 kHz at 16 kHz).
-            let sinc = if x == 0.0 {
-                0.5
-            } else {
-                (core::f64::consts::FRAC_PI_2 * x).sin() / (core::f64::consts::PI * x)
-            };
-            #[allow(clippy::cast_precision_loss)]
-            let window =
-                0.54 - 0.46 * (2.0 * core::f64::consts::PI * i as f64 / (TAPS - 1) as f64).cos();
-            *t = sinc * window;
-            sum += *t;
-        }
-        // Unity gain at DC for the low rate; twice that when upsampling (the
-        // stuffed zeros halve the energy).
-        let gain = if up { 2.0 / sum } else { 1.0 / sum };
-        for (t, r) in taps.iter_mut().zip(raw) {
-            #[allow(clippy::cast_possible_truncation)]
-            {
-                *t = (r * gain) as f32;
-            }
-        }
-        Some(Resampler {
-            up,
-            taps,
-            history: [0.0; TAPS],
-        })
-    }
-
-    fn push(&mut self, x: f32) {
-        self.history.copy_within(..TAPS - 1, 1);
-        self.history[0] = x;
-    }
-
-    fn output(&self) -> i16 {
-        let y: f32 = self
-            .taps
-            .iter()
-            .zip(&self.history)
-            .map(|(t, s)| t * s)
-            .sum();
-        #[allow(clippy::cast_possible_truncation)]
-        {
-            y.round().clamp(-32_768.0, 32_767.0) as i16
+        match (from, to) {
+            (8000, 16_000) | (16_000, 8000) => crate::resample::Resampler::new(from, to)
+                .ok()
+                .map(Resampler),
+            _ => None,
         }
     }
 
     /// Convert `input` into `out`; returns the samples written (twice or
     /// half as many), or `None` when `out` is too short.
     pub fn process(&mut self, input: &[i16], out: &mut [i16]) -> Option<usize> {
-        if self.up {
-            let out = out.get_mut(..input.len() * 2)?;
-            for (&x, o) in input.iter().zip(out.as_chunks_mut::<2>().0) {
-                self.push(f32::from(x));
-                o[0] = self.output();
-                self.push(0.0);
-                o[1] = self.output();
-            }
-            Some(input.len() * 2)
-        } else {
-            let n = input.len() / 2;
-            let out = out.get_mut(..n)?;
-            for (pair, o) in input.as_chunks::<2>().0.iter().zip(out.iter_mut()) {
-                self.push(f32::from(pair[0]));
-                self.push(f32::from(pair[1]));
-                *o = self.output();
-            }
-            Some(n)
-        }
+        let n = self.0.out_len(input.len());
+        let out = out.get_mut(..n)?;
+        Some(self.0.process(input, out))
     }
 }
 

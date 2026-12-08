@@ -16,7 +16,6 @@ mod mix;
 pub mod mixrec;
 pub mod naming;
 mod read;
-mod resample;
 pub mod settings;
 pub mod store;
 pub mod webhook;

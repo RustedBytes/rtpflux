@@ -509,7 +509,7 @@ pub struct Recording {
     /// AGC; off by default).
     pub denoise: bool,
     /// The engine that does it: `rnnoise` (the default) or `dtln` (builds
-    /// with the `dtln` feature; 8, 16 or 48 kHz recordings).
+    /// with the `dtln` feature).
     pub denoise_engine: crate::relay::DenoiseEngine,
 }
 

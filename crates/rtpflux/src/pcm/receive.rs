@@ -4,10 +4,10 @@
 //! the threads of PCM streams and of mixers, never by a media worker.
 
 use super::stream::RtpCopy;
+use crate::resample::Resampler;
 use rtpflux_core::dsp::Rate;
 use rtpflux_core::dsp::jitter::{JitterBuffer, Pop};
 use rtpflux_core::dsp::plc::Plc;
-use rtpflux_core::dsp::resample::Resampler;
 use rtpflux_core::sdp::Codec;
 
 /// The jitter buffer's slots, and its target delay (ms).

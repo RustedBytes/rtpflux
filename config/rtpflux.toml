@@ -197,7 +197,7 @@ keep_pcap = false
 # `start recording` (`denoise: yes|no`) and a mixer's `recording.start`
 # (`denoise`) can override it.
 denoise = false
-# "rnnoise" or "dtln" (cargo feature `dtln`; 8000, 16000 or 48000 Hz).
+# "rnnoise" or "dtln" (cargo feature `dtln`).
 denoise_engine = "rnnoise"
 # Where finished recordings go: "local" (they stay in dir) or "s3" (they
 # are uploaded, then removed from dir; builds with the `s3` feature).

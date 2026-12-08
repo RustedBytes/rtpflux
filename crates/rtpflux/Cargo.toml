@@ -36,6 +36,7 @@ opus-rs.workspace = true
 flacenc.workspace = true
 ebur128.workspace = true
 nnnoiseless.workspace = true
+fast-audio-resampler.workspace = true
 tract-onnx = { workspace = true, optional = true }
 realfft = { workspace = true, optional = true }
 ogg.workspace = true

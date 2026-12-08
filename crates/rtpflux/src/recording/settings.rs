@@ -206,10 +206,9 @@ impl std::fmt::Display for Problem {
                 f,
                 "denoise_engine {e}: this build has no {e} engine (cargo feature `{e}`)"
             ),
-            Problem::DenoiseRate(e, r) => write!(
-                f,
-                "denoise_engine {e}: sample_rate {r} is not taken (dtln: 8000, 16000 or 48000)"
-            ),
+            Problem::DenoiseRate(e, r) => {
+                write!(f, "denoise_engine {e}: sample_rate {r} is not taken")
+            }
         }
     }
 }

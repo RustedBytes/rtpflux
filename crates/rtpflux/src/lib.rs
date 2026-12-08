@@ -20,6 +20,7 @@ pub mod recording;
 pub mod redis;
 pub mod relay;
 pub mod reoffer;
+pub mod resample;
 pub mod srflx;
 pub mod state;
 pub mod subscription;

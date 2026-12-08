@@ -22,7 +22,7 @@
 use super::encode::Pcm;
 use super::settings::{Format, Settings};
 use crate::pcm::mixer::{BLOCK_RATE, BLOCK_SAMPLES, MixBlock};
-use rtpflux_core::dsp::resample::Resampler;
+use crate::resample::Resampler;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs::File;

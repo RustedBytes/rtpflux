@@ -78,8 +78,8 @@ ways (`relay/worker/connect.rs`). Codecs are converted when they differ
 | Primitive | Today | Live, allocation-free |
 |---|---|---|
 | Decoders/encoders: G.711, G.722, G.729 (+B), Opus, AMR, AMR-WB | `codec.rs` | yes (AMR encode packs into a `Vec`) |
-| Resampling 8↔16 kHz | `codec::Resampler`, half-band FIR | yes |
-| Resampling by integer factors | `recording/resample.rs` | no (offline) |
+| Resampling between 8, 16, 24 and 48 kHz (transcoding, PCM streams, mixers, recordings, tones, denoisers) | `resample.rs`: [fast-audio-resampler](https://crates.io/crates/fast-audio-resampler) (polyphase FIR, half-band between 8 and 16 kHz, SIMD), behind a queue that gives each call exactly its input's duration (whole frames for the encoders), 1 to 3 ms later | yes, once a stream's buffers are sized (a piece longer than 120 ms at 48 kHz grows them) |
+| Resampling audio files to 8 kHz | `resample::whole`, the same crate at its best quality | no (once, on load) |
 | Repacketisation (`ptime`) | `relay/repack.rs`, preallocated | yes |
 | Tone generation (DTMF, in-band) | `relay/worker/tones.rs` | yes |
 | Two-party mix | `recording/mix.rs` | no (offline, after the call) |
@@ -168,7 +168,8 @@ can show it.
   - loss concealment;
   - gain and a limiter;
   - voice activity detection;
-  - a polyphase resampler between 8, 16, 24 and 48 kHz;
+  - a polyphase resampler between 8, 16, 24 and 48 kHz (fixed-point;
+    the daemon itself resamples with `resample.rs`, see above);
   - the N − 1 mix;
   - a tone generator.
 

@@ -34,8 +34,8 @@
 
 use super::frame::{self, HEADER, Header, Kind};
 use crate::relay::media_events::{MediaEventKind, MediaEvents, Subject};
+use crate::resample::Resampler;
 use rtpflux_core::dsp::Rate;
-use rtpflux_core::dsp::resample::Resampler;
 use rtpflux_core::dsp::vad::{Vad, VadEvent};
 use rtpflux_core::rtp::Pt;
 use rtpflux_core::sdp::Codec;

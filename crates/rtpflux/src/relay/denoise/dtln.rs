@@ -9,8 +9,8 @@
 //! frame; frames are overlapped and added. Both networks carry their LSTM
 //! states from frame to frame.
 //!
-//! 8 kHz audio is raised to 16 kHz and brought back down, 48 kHz audio is
-//! lowered and raised again ([`super::filter`]). The stream is any length
+//! Audio at 8, 24 or 48 kHz is brought to 16 kHz and back
+//! ([`crate::resample`]). The stream is any length
 //! per call: what comes out is as long as what went in, about 32 ms later
 //! (a block of buffering and the 24 ms the frames overlap).
 //!
@@ -18,7 +18,7 @@
 //! first use or by [`preload`]; each stream has its own states. Running
 //! them allocates a few small tensors per 8 ms block.
 
-use super::filter::{Down, Up};
+use crate::resample::Resampler;
 use realfft::num_complex::Complex;
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex};
 use std::collections::VecDeque;
@@ -88,29 +88,11 @@ pub(super) fn preload() -> bool {
     shared().is_some()
 }
 
-/// A rate change to or from 16 kHz.
-#[derive(Debug)]
-enum Conv {
-    Same,
-    Up(Up),
-    Down(Down),
-}
-
-impl Conv {
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        match self {
-            Conv::Same => out.extend_from_slice(input),
-            Conv::Up(u) => u.process(input, out),
-            Conv::Down(d) => d.process(input, out),
-        }
-    }
-}
-
 /// DTLN on one stream.
 pub(crate) struct Dtln {
     shared: &'static Shared,
-    to_16k: Conv,
-    from_16k: Conv,
+    to_16k: Resampler,
+    from_16k: Resampler,
     /// 16 kHz samples short of a block's shift.
     pending: Vec<f32>,
     frame_in: [f32; BLOCK],
@@ -120,12 +102,11 @@ pub(crate) struct Dtln {
     magnitudes: Vec<f32>,
     time: Vec<f32>,
     scratch: Vec<f32>,
-    /// Work buffers: the input as floats, at 16 kHz, the output at 16 kHz
-    /// and at the stream's rate.
-    input: Vec<f32>,
-    at_16k: Vec<f32>,
-    out_16k: Vec<f32>,
-    output: Vec<f32>,
+    /// Work buffers: the input at 16 kHz, the output at 16 kHz and at the
+    /// stream's rate.
+    at_16k: Vec<i16>,
+    out_16k: Vec<i16>,
+    output: Vec<i16>,
     /// Denoised samples at the stream's rate, not given out yet.
     ready: VecDeque<i16>,
     latency: usize,
@@ -140,21 +121,17 @@ impl core::fmt::Debug for Dtln {
 }
 
 impl Dtln {
-    /// DTLN for audio at `rate` (8000, 16000 or 48000) Hz; `None` for
-    /// another rate, or when the networks do not load.
+    /// DTLN for audio at `rate` (8000, 16000, 24000 or 48000) Hz; `None`
+    /// for another rate, or when the networks do not load.
     pub(super) fn new(rate: u32) -> Option<Self> {
-        let (to_16k, from_16k) = match rate {
-            8000 => (Conv::Up(Up::new(2)), Conv::Down(Down::new(2))),
-            16_000 => (Conv::Same, Conv::Same),
-            48_000 => (Conv::Down(Down::new(3)), Conv::Up(Up::new(3))),
-            _ => return None,
-        };
+        let to_16k = Resampler::new(rate, 16_000).ok()?;
+        let from_16k = Resampler::new(16_000, rate).ok()?;
         let shared = shared()?;
         let rate = rate as usize;
-        // Silence given out first, so that whatever the rate changes round
-        // off, a call always has as many samples out as in: a shift and a
-        // little more, at the stream's rate.
-        let prefill = (SHIFT + 2) * rate / 16_000;
+        // Silence given out first, so that a call always has as many
+        // samples out as in, though blocks come every 128 at 16 kHz: a
+        // shift, and one for rounding, at the stream's rate.
+        let prefill = (SHIFT + 1) * rate / 16_000 + 1;
         let states = [
             Tensor::zero::<f32>(&STATES).ok()?,
             Tensor::zero::<f32>(&STATES).ok()?,
@@ -171,13 +148,13 @@ impl Dtln {
             magnitudes: vec![0.0; BINS],
             time: vec![0.0; BLOCK],
             scratch: vec![0.0; BLOCK],
-            input: Vec::new(),
             at_16k: Vec::new(),
             out_16k: Vec::new(),
             output: Vec::new(),
             ready: core::iter::repeat_n(0, prefill).collect(),
-            // The prefill, the frames' overlap, and the filters' delay.
-            latency: prefill + (BLOCK - SHIFT + 32) * rate / 16_000,
+            // The prefill, the frames' overlap, and the resamplers' delay
+            // (a few ms each way).
+            latency: prefill + (BLOCK - SHIFT + 96) * rate / 16_000,
         })
     }
 
@@ -188,33 +165,37 @@ impl Dtln {
 
     /// Replace `pcm` by as many denoised samples (delayed).
     pub(super) fn process(&mut self, pcm: &mut [i16]) {
-        self.input.clear();
-        self.input
-            .extend(pcm.iter().map(|&s| f32::from(s) / 32_768.0));
         self.at_16k.clear();
-        self.to_16k.process(&self.input, &mut self.at_16k);
+        self.to_16k.process_into(pcm, &mut self.at_16k);
         self.out_16k.clear();
         let mut taken = 0;
         while self.pending.len() + (self.at_16k.len() - taken) >= SHIFT {
             let need = SHIFT - self.pending.len();
-            self.pending
-                .extend_from_slice(&self.at_16k[taken..taken + need]);
+            self.pending.extend(
+                self.at_16k[taken..taken + need]
+                    .iter()
+                    .map(|&x| f32::from(x) / 32_768.0),
+            );
             taken += need;
             self.frame_in.copy_within(SHIFT.., 0);
             self.frame_in[BLOCK - SHIFT..].copy_from_slice(&self.pending);
             self.pending.clear();
             self.frame();
-            self.out_16k.extend_from_slice(&self.frame_out[..SHIFT]);
+            #[allow(clippy::cast_possible_truncation)]
+            self.out_16k.extend(
+                self.frame_out[..SHIFT]
+                    .iter()
+                    .map(|y| (y * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16),
+            );
         }
-        self.pending.extend_from_slice(&self.at_16k[taken..]);
-        self.output.clear();
-        self.from_16k.process(&self.out_16k, &mut self.output);
-        #[allow(clippy::cast_possible_truncation)]
-        self.ready.extend(
-            self.output
+        self.pending.extend(
+            self.at_16k[taken..]
                 .iter()
-                .map(|y| (y * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16),
+                .map(|&x| f32::from(x) / 32_768.0),
         );
+        self.output.clear();
+        self.from_16k.process_into(&self.out_16k, &mut self.output);
+        self.ready.extend(&self.output);
         for s in pcm {
             *s = self.ready.pop_front().unwrap_or(0);
         }
@@ -320,7 +301,7 @@ mod tests {
     /// and each call gives out as many samples as it took.
     #[test]
     fn steady_noise_is_suppressed() {
-        for rate in [8000, 16_000, 48_000] {
+        for rate in [8000, 16_000, 24_000, 48_000] {
             let mut d = Dtln::new(rate).unwrap();
             let (mut seed, mut prev) = (7, 0.0);
             let (mut before, mut after) = (0.0, 0.0);
@@ -345,10 +326,11 @@ mod tests {
         }
     }
 
-    /// Silence gives silence; 24 kHz is not taken.
+    /// Silence gives silence; 44.1 kHz is not taken.
     #[test]
     fn silence_stays_silent_and_rates_are_checked() {
-        assert!(Dtln::new(24_000).is_none());
+        assert!(Dtln::new(24_000).is_some());
+        assert!(Dtln::new(44_100).is_none());
         let mut d = Dtln::new(16_000).unwrap();
         let mut p = vec![0i16; 1600];
         d.process(&mut p);

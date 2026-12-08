@@ -421,7 +421,7 @@ storage = "local"     # or "s3"
 file_name = "{call_id}-{from_tag}-{section}"   # the default
 max_mixer_recordings = 64   # conference mixers recorded at once
 denoise = false       # suppress each party's noise when converting
-denoise_engine = "rnnoise"  # or "dtln" (cargo feature `dtln`; 8, 16 or 48 kHz)
+denoise_engine = "rnnoise"  # or "dtln" (cargo feature `dtln`)
 
 [recording.metadata]  # tags in every recording (optional)
 company = "Example Ltd"

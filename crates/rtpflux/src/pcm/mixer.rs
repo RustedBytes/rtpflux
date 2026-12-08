@@ -46,10 +46,10 @@
 use super::receive::Receive;
 use super::stream::{Encoded, INJECT_QUEUE, MAX_ENCODED, RtpCopy, WorkerEnd, encoder_for};
 use crate::relay::media_events::{MediaEventKind, MediaEvents, Subject};
+use crate::resample::Resampler;
 use rtpflux_core::dsp::Rate;
 use rtpflux_core::dsp::gain::{Limiter, db_to_q16};
 use rtpflux_core::dsp::mix::Mixer;
-use rtpflux_core::dsp::resample::Resampler;
 use rtpflux_core::dsp::vad::{Vad, VadEvent};
 use rtpflux_core::rtp::Pt;
 use rtpflux_core::sdp::Codec;

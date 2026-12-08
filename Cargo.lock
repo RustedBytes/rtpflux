@@ -832,6 +832,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast-audio-resampler"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbdc956770c8f2516d33340a4fb8099d2cf45c28dc912991e7596ef629046d78"
+
+[[package]]
 name = "ff"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1924,6 +1930,7 @@ dependencies = [
  "amr-wb",
  "dimpl",
  "ebur128",
+ "fast-audio-resampler",
  "flacenc",
  "g729-sys",
  "hmac",

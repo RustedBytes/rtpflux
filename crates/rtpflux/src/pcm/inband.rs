@@ -6,7 +6,7 @@
 //! it is released (plus the jitter buffer's delay), and keys shorter than
 //! 40 ms are not seen.
 
-use rtpflux_core::dsp::resample::Resampler;
+use crate::resample::Resampler;
 use rtpflux_core::dtmf_inband::{Change, Detector, FRAME};
 
 /// A key press that ended: its event code and how long it was held.

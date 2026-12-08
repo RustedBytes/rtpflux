@@ -555,6 +555,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "fast-audio-resampler"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbdc956770c8f2516d33340a4fb8099d2cf45c28dc912991e7596ef629046d78"
+
+[[package]]
 name = "ferroswitch-e2e"
 version = "0.0.0"
 dependencies = [
@@ -1220,6 +1226,7 @@ version = "0.4.1"
 dependencies = [
  "dimpl",
  "ebur128",
+ "fast-audio-resampler",
  "flacenc",
  "g729-sys",
  "hmac",

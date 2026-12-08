@@ -333,8 +333,8 @@ on the threads that relay media.
 - **Noise suppression** (`[recording] denoise = true`, or `denoise: yes`
   in `start recording`; off by default) runs each party through RNNoise
   or [DTLN](#dtln) (`[recording] denoise_engine`; `denoise: rnnoise` or
-  `denoise: dtln` in `start recording` picks one for that recording; DTLN
-  takes 8, 16 and 48 kHz recordings) before AGC and before a `mono`
+  `denoise: dtln` in `start recording` picks one for that recording)
+  before AGC and before a `mono`
   recording mixes them: the caller's street or car is taken down, voices
   stay. Each party comes out later (RNNoise: 10 ms, DTLN: about 40 ms;
   both parties alike, so they stay in step) and nothing is cut at the
@@ -630,8 +630,8 @@ With `denoise` in the offer (`offerer`, `answerer` or `both`; the flag
 `denoise` alone is both), the relay suppresses the background noise in
 what that party sends: fans, traffic, an office. It runs RNNoise
 (`nnnoiseless`, a pure-Rust port of Xiph's recurrent network) on the
-decoded audio, in 10 ms frames at 48 kHz; 8 and 16 kHz audio is raised to
-48 kHz and brought back by low-pass filters.
+decoded audio, in 10 ms frames at 48 kHz; 8, 16 and 24 kHz audio is
+brought to 48 kHz and back ([resampling](media-engine.md)).
 
 - A transcoded leg denoises between decoding and encoding. A leg that is
   not transcoded is decoded, denoised and encoded again in its own codec
@@ -664,8 +664,8 @@ relay stays pure Rust.
 
 - At 16 kHz, every 8 ms the last 32 ms go through a real FFT; one network
   masks the magnitudes, the other refines the frame in time; frames are
-  overlapped and added. 8 kHz audio is raised to 16 kHz and back, 48 kHz
-  audio lowered and raised again. 24 kHz legs are not denoised.
+  overlapped and added. Audio at other rates is brought to 16 kHz and
+  back.
 - It handles babble, keyboards and other non-steady noise better than
   RNNoise, at a cost: the audio lags by about 32 ms, and each denoised leg
   takes about 0.2 ms of CPU per 8 ms block (some 2–3% of a core).

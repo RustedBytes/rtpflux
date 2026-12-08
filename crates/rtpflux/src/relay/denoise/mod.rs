@@ -10,8 +10,6 @@
 
 #[cfg(feature = "dtln")]
 mod dtln;
-#[cfg(feature = "dtln")]
-mod filter;
 mod rnnoise;
 
 use serde::{Deserialize, Serialize};
@@ -60,11 +58,7 @@ impl Engine {
     /// Whether the engine takes audio at `rate` Hz (and this build has it).
     #[must_use]
     pub fn takes(self, rate: u32) -> bool {
-        self.available()
-            && match self {
-                Engine::Rnnoise => matches!(rate, 8000 | 16_000 | 24_000 | 48_000),
-                Engine::Dtln => matches!(rate, 8000 | 16_000 | 48_000),
-            }
+        self.available() && matches!(rate, 8000 | 16_000 | 24_000 | 48_000)
     }
 }
 
@@ -154,7 +148,7 @@ mod tests {
         assert_eq!(Engine::from_name(b"speex"), None);
         assert!(Denoiser::new(Engine::Rnnoise, 24_000).is_some());
         assert!(Denoiser::new(Engine::Rnnoise, 44_100).is_none());
-        assert!(Denoiser::new(Engine::Dtln, 24_000).is_none());
+        assert!(Denoiser::new(Engine::Dtln, 44_100).is_none());
         assert_eq!(
             Denoiser::new(Engine::Dtln, 16_000).is_some(),
             cfg!(feature = "dtln")

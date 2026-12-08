@@ -14,7 +14,6 @@
 //! the call.
 
 use super::read::Frame;
-use super::resample::Upsampler;
 use super::settings::Channels;
 use crate::codec::{self, MAX_OPUS_SAMPLES};
 use rtpflux_core::rtp::{Pt, Ssrc};
@@ -26,29 +25,18 @@ use std::os::unix::fs::FileExt as _;
 /// Who sent a stream: the caller (left) or the callee (right).
 const SIDES: usize = 2;
 
-/// A stream's decoder, and how its audio reaches the output rate: down to 8
-/// kHz first (16 kHz audio for an 8 or 24 kHz output), then up by a whole
-/// factor.
+/// A stream's decoder, and the conversion of its audio to the output rate
+/// ([`crate::resample`]).
 struct Decoder {
     codec: codec::Decoder,
-    down: Option<codec::Resampler>,
-    up: Upsampler,
+    resampler: crate::resample::Resampler,
 }
 
 impl Decoder {
     fn new(codec: Codec, rate: u32) -> Option<Self> {
         let codec = codec::Decoder::new(codec, rate)?;
-        let from = codec.rate();
-        let (down, from) = if rate.is_multiple_of(from) {
-            (None, from)
-        } else {
-            (Some(codec::Resampler::new(from, 8000)?), 8000)
-        };
-        Some(Decoder {
-            codec,
-            down,
-            up: Upsampler::new((rate / from) as usize),
-        })
+        let resampler = crate::resample::Resampler::new(codec.rate(), rate).ok()?;
+        Some(Decoder { codec, resampler })
     }
 }
 
@@ -93,9 +81,8 @@ pub(super) struct Mixer {
     pub stats: [SideStats; SIDES],
     scratch: Vec<u8>,
     decoded: Vec<i16>,
-    /// One packet decoded, and taken down to 8 kHz.
+    /// One packet decoded.
     pcm: Vec<i16>,
-    down: Vec<i16>,
     /// Each party's gain ([`super::agc`]), applied before they are mixed.
     gain: Option<super::agc::Plan>,
     /// Each party denoised ([`super::denoise`]), before the gain.
@@ -219,7 +206,6 @@ impl Mixer {
             scratch: Vec::new(),
             decoded: Vec::new(),
             pcm: vec![0; MAX_OPUS_SAMPLES],
-            down: vec![0; MAX_OPUS_SAMPLES],
             gain: None,
             denoise: Vec::new(),
             flushed: false,
@@ -246,14 +232,7 @@ impl Mixer {
         let Some(n) = d.codec.decode(payload, &mut self.pcm) else {
             return;
         };
-        let pcm = match &mut d.down {
-            Some(r) => match r.process(&self.pcm[..n], &mut self.down) {
-                Some(m) => &self.down[..m],
-                None => return,
-            },
-            None => &self.pcm[..n],
-        };
-        d.up.process(pcm, &mut self.decoded);
+        d.resampler.process_into(&self.pcm[..n], &mut self.decoded);
     }
 
     /// Write `self.decoded` at `pos` on `side`'s timeline.
