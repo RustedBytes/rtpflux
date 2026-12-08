@@ -72,7 +72,7 @@ checksum = "3c193744eaa31250fd29ceb101a85219ae3cc26ea595a2cdb848df5a866cf19e"
 dependencies = [
  "assert_matches",
  "aya-obj",
- "bitflags",
+ "bitflags 2.13.2",
  "hashbrown",
  "libc",
  "log",
@@ -105,6 +105,12 @@ name = "base64ct"
 version = "1.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
+
+[[package]]
+name = "bitflags"
+version = "1.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bef38d45163c2f1dde094a7dfd33ccf595c92905c8f8f4fdc18d06fb1037718a"
 
 [[package]]
 name = "bitflags"
@@ -363,6 +369,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dasp_frame"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a3937f5fe2135702897535c8d4a5553f8b116f76c1529088797f2eee7c5cd6"
+dependencies = [
+ "dasp_sample",
+]
+
+[[package]]
+name = "dasp_sample"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
 name = "der"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -445,6 +466,18 @@ dependencies = [
  "time",
  "x25519-dalek",
  "x509-cert",
+]
+
+[[package]]
+name = "ebur128"
+version = "0.1.11"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a4cc730f4c2c61221890fbec2ccc3dd645e93a5e83d67c4ccd3552d90f513149"
+dependencies = [
+ "bitflags 1.3.2",
+ "dasp_frame",
+ "dasp_sample",
+ "smallvec",
 ]
 
 [[package]]
@@ -698,7 +731,7 @@ version = "0.7.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "878c26bc5e45fe089ce2ca25689260c152a87ce1d7de2ca86101efeea6973932"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cfg-if",
  "libc",
 ]
@@ -779,7 +812,7 @@ version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "cfg-if",
  "cfg_aliases",
  "libc",
@@ -1069,9 +1102,10 @@ dependencies = [
 
 [[package]]
 name = "rtpflux"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "dimpl",
+ "ebur128",
  "flacenc",
  "g729-sys",
  "hmac",
@@ -1101,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-client-async"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "log",
  "serde",
@@ -1111,7 +1145,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-core"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "hmac",
  "rtpflux-srtp",
@@ -1120,11 +1154,11 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-ng"
-version = "0.3.4"
+version = "0.3.5"
 
 [[package]]
 name = "rtpflux-srtp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1135,7 +1169,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-uring"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "io-uring",
  "libc",
@@ -1144,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-xdp"
-version = "0.3.4"
+version = "0.3.5"
 dependencies = [
  "aya",
  "nix",
@@ -1153,7 +1187,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-xdp-common"
-version = "0.3.4"
+version = "0.3.5"
 
 [[package]]
 name = "rustc_version"
@@ -1448,7 +1482,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01c412864d599d4750d0c3d684d7e093ec05e5309681ef5252cc1096a437f6e0"
 dependencies = [
- "bitflags",
+ "bitflags 2.13.2",
  "bytemuck",
  "lazy_static",
  "log",
