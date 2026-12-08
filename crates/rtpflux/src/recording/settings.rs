@@ -137,6 +137,8 @@ pub struct Settings {
     pub bitrate: u32,
     /// Keep the pcap once it is converted.
     pub keep_pcap: bool,
+    /// Level the parties when converting ([`super::agc`]).
+    pub agc: super::agc::Agc,
 }
 
 impl Default for Settings {
@@ -147,6 +149,7 @@ impl Default for Settings {
             sample_rate: 8000,
             bitrate: 32,
             keep_pcap: false,
+            agc: super::agc::Agc::default(),
         }
     }
 }
@@ -162,6 +165,10 @@ pub enum Problem {
     Mp3Bitrate(u32),
     /// An Opus bitrate outside [`OPUS_BITRATES`].
     OpusBitrate(u32),
+    /// An AGC target outside [`super::agc::TARGET_LUFS`].
+    AgcTarget(i8),
+    /// An AGC gain limit outside [`super::agc::MAX_GAIN_DB`].
+    AgcMaxGain(u8),
 }
 
 impl std::fmt::Display for Problem {
@@ -182,6 +189,8 @@ impl std::fmt::Display for Problem {
                 write!(f, "bitrate {b}: MP3 takes one of {MP3_BITRATES:?} kbit/s")
             }
             Problem::OpusBitrate(b) => write!(f, "bitrate {b}: Opus takes 6 to 510 kbit/s"),
+            Problem::AgcTarget(t) => write!(f, "agc target_lufs {t}: -40 to -6 is needed"),
+            Problem::AgcMaxGain(g) => write!(f, "agc max_gain_db {g}: 0 to 40 is needed"),
         }
     }
 }
@@ -205,6 +214,12 @@ impl Settings {
                 p.push(Problem::OpusBitrate(self.bitrate));
             }
             _ => {}
+        }
+        if !super::agc::TARGET_LUFS.contains(&self.agc.target_lufs) {
+            p.push(Problem::AgcTarget(self.agc.target_lufs));
+        }
+        if !super::agc::MAX_GAIN_DB.contains(&self.agc.max_gain_db) {
+            p.push(Problem::AgcMaxGain(self.agc.max_gain_db));
         }
         p
     }

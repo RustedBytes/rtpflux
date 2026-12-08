@@ -43,6 +43,8 @@ tokio = { version = "1.54.1", default-features = false }
 # Opus transcoding: a pure-Rust Opus codec (a port of libopus).
 opus-rs = "0.1.42"
 # Call recordings as audio files: FLAC, and Ogg (for Ogg Opus), pure Rust.
+# EBU R128 loudness (pure Rust): the meter of recording AGC (recording::agc).
+ebur128 = { version = "0.1.11", default-features = false }
 flacenc = { version = "0.5.1", default-features = false }
 ogg = "0.9.2"
 # MP3 recordings (the optional `mp3` feature): LAME, a C library (LGPL).

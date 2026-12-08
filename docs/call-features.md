@@ -291,6 +291,11 @@ channels = "stereo"    # or mono
 sample_rate = 16000
 bitrate = 32           # kbit/s, for opus and mp3
 keep_pcap = false      # keep the packets once converted
+
+[recording.agc]
+enabled = true         # level the parties (off by default)
+target_lufs = -18
+max_gain_db = 24
 ```
 
 and override any of it per call in `start recording`:
@@ -303,6 +308,7 @@ channels:    mono
 sample-rate: 16000
 bitrate:     24
 keep-pcap:   yes
+agc:         yes
 ```
 
 Wrong values are refused with a clear error, such as
@@ -322,6 +328,20 @@ on the threads that relay media.
   decryption, before transcoding or blocking. G.711 (PCMU, PCMA) and Opus
   are decoded; telephone events, comfort noise and other codecs are left
   out of the audio.
+- **Automatic gain control** (`[recording.agc] enabled`, or `agc: yes`
+  in `start recording`; off by default) brings each party to the same
+  loudness, so a quiet phone line and a loud headset sound alike on
+  playback. It runs at conversion, after the call, so it can look ahead:
+  a first pass measures each party with an EBU R128 meter (short-term
+  loudness every 100 ms and the peaks), a second writes the audio with a
+  gain that changes smoothly (at most 5 dB a second up, 20 dB a second
+  down ahead of a louder stretch), raises at most `max_gain_db`, lowers at
+  most 12 dB, holds through pauses (silence and line noise below −50 LUFS
+  are not pumped up) and keeps peaks below −1 dBFS. The two parties are
+  levelled apart, before a `mono` recording mixes them. The JSON file
+  gets `agc`: the target, each party's loudness before (LUFS) and its
+  median gain (dB). A conference mixer's recording and its tracks are
+  levelled the same way with `agc: true` in their options.
 - The audio file appears when it is complete (it is written under a
   temporary name first), usually a moment after the call ends.
 - The pcap is removed after a successful conversion, unless `keep_pcap`

@@ -96,6 +96,8 @@ pub(super) struct Mixer {
     /// One packet decoded, and taken down to 8 kHz.
     pcm: Vec<i16>,
     down: Vec<i16>,
+    /// Each party's gain ([`super::agc`]), applied before they are mixed.
+    gain: Option<super::agc::Plan>,
 }
 
 /// The codec of an RTP payload type, given the dialog's dynamic ones, if
@@ -214,6 +216,7 @@ impl Mixer {
             decoded: Vec::new(),
             pcm: vec![0; MAX_OPUS_SAMPLES],
             down: vec![0; MAX_OPUS_SAMPLES],
+            gain: None,
         }
     }
 
@@ -281,8 +284,12 @@ impl Mixer {
             frames.min(self.sides.iter().map(VecDeque::len).max().unwrap_or(0))
         };
         for i in 0..n {
-            let l = self.sides[0].get(i).copied().unwrap_or(0);
-            let r = self.sides[1].get(i).copied().unwrap_or(0);
+            let mut l = self.sides[0].get(i).copied().unwrap_or(0);
+            let mut r = self.sides[1].get(i).copied().unwrap_or(0);
+            if let Some(g) = &self.gain {
+                let pos = self.base + i as u64;
+                (l, r) = (g.apply(0, pos, l), g.apply(1, pos, r));
+            }
             match self.channels {
                 Channels::Stereo => out.extend_from_slice(&[l, r]),
                 Channels::Mono => out.push(l.saturating_add(r)),
@@ -293,6 +300,13 @@ impl Mixer {
         }
         self.base += n as u64;
         n
+    }
+
+    /// Level each party by `plan` (made from this recording's audio by
+    /// [`super::agc::analyse`], both parties apart: stereo).
+    pub(super) fn with_gain(mut self, plan: super::agc::Plan) -> Self {
+        self.gain = Some(plan);
+        self
     }
 
     /// Whether there is no audio at all (a video section, or no packets of
@@ -398,6 +412,57 @@ mod tests {
         let mut out = Vec::new();
         while m.fill(1000, &mut out) > 0 {}
         out
+    }
+
+    /// An RTP packet of a 1 kHz square wave between μ-law codes `hi` and
+    /// `lo`.
+    fn wave(seq: u16, ssrc: u32, hi: u8, lo: u8) -> Vec<u8> {
+        let mut p = rtp(0, seq, u32::from(seq) * 160, ssrc, 0);
+        for (k, b) in p[12..].iter_mut().enumerate() {
+            *b = if (k / 4) % 2 == 0 { hi } else { lo };
+        }
+        p
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn agc_levels_each_party_before_they_are_mixed() {
+        // 12 s: the caller about −39 dBFS, the callee about −6 dBFS.
+        let mut packets = Vec::new();
+        for k in 0..600u16 {
+            packets.push((u64::from(k) * 20, 30000, wave(k, 1, 0xE0, 0x60)));
+            packets.push((u64::from(k) * 20, 30002, wave(k, 2, 0x90, 0x10)));
+        }
+        let agc = super::super::agc::Agc {
+            enabled: true,
+            ..Default::default()
+        };
+        let plan = super::super::agc::analyse(
+            &mut mixer("agc-a", &packets, Channels::Stereo),
+            2,
+            8000,
+            agc,
+        );
+        let r = plan.report.clone();
+        let loud = |c: usize| r.loudness_lufs[c].unwrap();
+        assert!(loud(1) - loud(0) > 25.0, "{r:?}");
+        let rms = |s: &[i16]| {
+            (s.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / s.len() as f64).sqrt()
+        };
+        // Stereo: each side near the target, the two alike.
+        let out = all(&mut mixer("agc-b", &packets, Channels::Stereo).with_gain(plan.clone()));
+        let mid = &out[2 * 8000 * 4..2 * 8000 * 8];
+        let left: Vec<i16> = mid.iter().step_by(2).copied().collect();
+        let right: Vec<i16> = mid.iter().skip(1).step_by(2).copied().collect();
+        let gap = 20.0 * (rms(&right) / rms(&left)).log10();
+        assert!(gap.abs() < 1.0, "{gap:.1} dB apart, {r:?}");
+        // Mono: the sum of the levelled parties, not of the raw ones.
+        let mono = all(&mut mixer("agc-c", &packets, Channels::Mono).with_gain(plan));
+        let at = 8000 * 6;
+        assert_eq!(
+            mono[at],
+            left[at - 8000 * 4].saturating_add(right[at - 8000 * 4])
+        );
     }
 
     #[test]

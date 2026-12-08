@@ -112,6 +112,9 @@ struct Report<'a> {
     duration_ms: u64,
     caller: Party,
     callee: Party,
+    /// What AGC did (with `[recording.agc] enabled`): caller, then callee.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agc: Option<super::agc::Report>,
 }
 
 /// The audio file of the recording at `pcap`.
@@ -140,18 +143,38 @@ pub fn convert(pcap: &Path, c: &Conversion) -> std::io::Result<PathBuf> {
             "encrypted end to end (ZRTP): not converted, the pcap is kept",
         ));
     }
-    let mut mixer = Mixer::new(
-        std::fs::File::open(pcap)?,
-        frames,
-        c.meta.left_port,
-        &c.meta.dynamic(),
-        settings.channels,
-        settings.sample_rate,
-    );
+    let open = |frames, channels| -> std::io::Result<Mixer> {
+        Ok(Mixer::new(
+            std::fs::File::open(pcap)?,
+            frames,
+            c.meta.left_port,
+            &c.meta.dynamic(),
+            channels,
+            settings.sample_rate,
+        ))
+    };
+    // AGC: a first pass measures each party apart (stereo), the second
+    // levels them before they are mixed.
+    let plan = if settings.agc.enabled {
+        let mut both = open(frames.clone(), super::settings::Channels::Stereo)?;
+        Some(super::agc::analyse(
+            &mut both,
+            2,
+            settings.sample_rate,
+            settings.agc,
+        ))
+    } else {
+        None
+    };
+    let mut mixer = open(frames, settings.channels)?;
     if mixer.is_empty() {
         return Err(std::io::Error::other(
             "no audio of a codec the relay decodes (G.711, Opus)",
         ));
+    }
+    let agc = plan.as_ref().map(|p| p.report.clone());
+    if let Some(plan) = plan {
+        mixer = mixer.with_gain(plan);
     }
     let part = out.with_extension(format!("{}.part", settings.format.extension()));
     let tags = super::naming::tags(&c.meta, mixer.start_us / 1000);
@@ -173,6 +196,7 @@ pub fn convert(pcap: &Path, c: &Conversion) -> std::io::Result<PathBuf> {
         duration_ms: mixer.position() * 1000 / u64::from(settings.sample_rate),
         caller: mixer.stats[0].into(),
         callee: mixer.stats[1].into(),
+        agc,
     };
     // The report first, then the audio, each appearing whole (written
     // aside, then renamed): whoever sees the audio file finds its report.

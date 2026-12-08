@@ -451,6 +451,9 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     bitrate: Option<u32>,
     duration_ms: u64,
+    /// What AGC did (with `agc` on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    agc: Option<super::agc::Report>,
 }
 
 /// Convert one section's spool; returns its audio file and its report.
@@ -473,9 +476,27 @@ pub fn convert_section(
     let mut meta = meta.clone();
     meta.section = section;
     let tags = super::naming::tags(&meta, started_ms);
-    let mut src = Spool::open(spool, settings.sample_rate, settings.channels.count())?;
+    let channels = settings.channels.count();
+    let src = Spool::open(spool, settings.sample_rate, channels)?;
+    // AGC: the mix (or a participant's track) measured in a first pass.
+    let plan = if settings.agc.enabled {
+        let mut first = Spool::open(spool, settings.sample_rate, channels)?;
+        let plan = super::agc::analyse(&mut first, channels, settings.sample_rate, settings.agc);
+        if let Some(e) = first.error.take() {
+            return Err(e);
+        }
+        Some(plan)
+    } else {
+        None
+    };
+    let agc = plan.as_ref().map(|p| p.report.clone());
+    let mut src = match plan {
+        Some(plan) => super::agc::Levelled::new(src, plan, channels),
+        None => super::agc::Levelled::plain(src, channels),
+    };
     let encoded = super::encode::encode(&mut src, settings, &tags, &part)
-        .and_then(|()| src.error.take().map_or(Ok(()), Err));
+        .and_then(|()| src.inner.error.take().map_or(Ok(()), Err));
+    let src = src.inner;
     if let Err(e) = encoded {
         let _ = std::fs::remove_file(&part);
         return Err(e);
@@ -491,6 +512,7 @@ pub fn convert_section(
         sample_rate: settings.sample_rate,
         bitrate: settings.format.lossy().then_some(settings.bitrate),
         duration_ms: src.frames * 1000 / u64::from(settings.sample_rate),
+        agc,
     };
     let json = spool.with_extension("json");
     let json_part = spool.with_extension("json.part");

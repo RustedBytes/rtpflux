@@ -424,6 +424,11 @@ max_mixer_recordings = 64   # conference mixers recorded at once
 [recording.metadata]  # tags in every recording (optional)
 company = "Example Ltd"
 
+[recording.agc]       # level the parties when converting (optional)
+enabled = false       # the default: audio as received
+target_lufs = -18     # the loudness each party is brought to, -40 to -6
+max_gain_db = 24      # the most a quiet party is raised, 0 to 40
+
 [recording.s3]        # with storage = "s3"
 bucket = "call-recordings"
 region = "eu-west-1"

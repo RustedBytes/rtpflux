@@ -205,7 +205,7 @@ fn recording_warnings(r: &Recording, w: &mut Vec<Warning>) {
         }
     } else if r.settings() != defaults.settings() {
         w.push(Warning::Ignored {
-            key: "recording (format, channels, sample_rate, bitrate, keep_pcap)",
+            key: "recording (format, channels, sample_rate, bitrate, keep_pcap, agc)",
             because: "recording.dir is not set, so `start recording` is refused",
         });
     }
@@ -225,6 +225,12 @@ fn recording_warnings(r: &Recording, w: &mut Vec<Warning>) {
         w.push(Warning::Ignored {
             key: "recording.keep_pcap",
             because: "with format = \"pcap\" the pcap is the recording",
+        });
+    }
+    if r.agc.enabled && r.format == crate::recording::Format::Pcap {
+        w.push(Warning::Ignored {
+            key: "recording.agc",
+            because: "with format = \"pcap\" recordings are not converted (a call's `start recording` can still ask for a format)",
         });
     }
     if r.storage == Storage::Local && r.s3 != S3Config::default() {
@@ -302,6 +308,8 @@ mod tests {
         ] {
             assert!(w.iter().any(|x| x.starts_with(needle)), "{needle}: {w:#?}");
         }
+        let w = warnings("[recording]\ndir = \"/spool\"\n[recording.agc]\nenabled = true\n");
+        assert!(w.iter().any(|x| x.starts_with("recording.agc")), "{w:?}");
         let w = warnings("[recording]\ndir = \"spool\"\nkeep_pcap = true\n");
         assert!(w.iter().any(|x| x.starts_with("recording.dir: a relative")));
         assert!(w.iter().any(|x| x.starts_with("recording.keep_pcap")));

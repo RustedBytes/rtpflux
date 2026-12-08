@@ -538,6 +538,10 @@ fn recording_settings(
     if let Some(k) = d.get_bytes(b"keep-pcap") {
         s.keep_pcap = matches!(k, b"yes" | b"true" | b"1");
     }
+    // AGC for this recording, with `[recording.agc]`'s target and limit.
+    if let Some(a) = d.get_bytes(b"agc") {
+        s.agc.enabled = matches!(a, b"yes" | b"true" | b"1");
+    }
     let problems = s.problems();
     if problems.is_empty() {
         Ok(s)

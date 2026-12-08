@@ -471,6 +471,9 @@ pub struct Recording {
     pub metadata: std::collections::BTreeMap<String, String>,
     /// Conference mixers recorded at once, at most (native API).
     pub max_mixer_recordings: usize,
+    /// `[recording.agc]`: level the parties when converting (off by
+    /// default).
+    pub agc: crate::recording::Agc,
 }
 
 impl Default for Recording {
@@ -483,6 +486,7 @@ impl Default for Recording {
             sample_rate: s.sample_rate,
             bitrate: s.bitrate,
             keep_pcap: s.keep_pcap,
+            agc: s.agc,
             storage: crate::recording::store::Storage::Local,
             s3: crate::recording::store::S3Config::default(),
             file_name: crate::recording::naming::DEFAULT_FILE_NAME.to_owned(),
@@ -502,6 +506,7 @@ impl Recording {
             sample_rate: self.sample_rate,
             bitrate: self.bitrate,
             keep_pcap: self.keep_pcap,
+            agc: self.agc,
         }
     }
 }

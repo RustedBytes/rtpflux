@@ -240,3 +240,15 @@ keep_local = false
 # `metadata`. Keys: letters, digits, _ - . (up to 64).
 [recording.metadata]
 # company = "Example Ltd"
+
+# Automatic gain control when a recording is converted: each party (each
+# track of a conference recording) brought to the same loudness, measured
+# with an EBU R128 meter, smoothly and without clipping; silence is not
+# raised. Off: recordings are the audio as received. `start recording`
+# (`agc: yes|no`) and a mixer's `recording.start` (`agc`) can override it.
+[recording.agc]
+enabled = false
+# The loudness each party is brought to, LUFS (-40 to -6).
+target_lufs = -18
+# The most a quiet party is raised, dB (0 to 40); it is lowered at most 12.
+max_gain_db = 24

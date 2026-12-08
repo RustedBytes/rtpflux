@@ -8,6 +8,7 @@
 //! Ogg Opus, MP3), stereo or mono: [`settings`], [`convert`].
 
 pub mod activity;
+pub mod agc;
 pub mod convert;
 mod encode;
 mod mix;
@@ -20,6 +21,7 @@ pub mod store;
 pub mod webhook;
 pub mod writer;
 
+pub use agc::Agc;
 pub use convert::{Conversion, Job, Meta};
 pub use settings::{Channels, Format, Settings};
 
