@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "dimpl",
  "ebur128",
@@ -1250,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-client-async"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "log",
  "serde",
@@ -1260,7 +1260,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "hmac",
  "rtpflux-srtp",
@@ -1269,11 +1269,11 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-ng"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "rtpflux-srtp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-uring"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "io-uring",
  "libc",
@@ -1293,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-xdp"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aya",
  "nix",
@@ -1302,7 +1302,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-xdp-common"
-version = "0.4.0"
+version = "0.4.1"
 
 [[package]]
 name = "rustc_version"
