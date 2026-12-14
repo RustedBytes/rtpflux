@@ -68,8 +68,8 @@ clap = { version = "4.6.9", features = ["derive"] }
 g729-sys = { version = "=0.3.0" }
 # AMR and AMR-WB (feature `amr` of the daemon): pure-Rust ports of
 # opencore-amr (Apache-2.0).
-amr-nb = { version = "=0.2.2" }
-amr-wb = { version = "=0.4.3" }
+amr-nb = { version = "=0.2.4" }
+amr-wb = { version = "=0.4.4" }
 dimpl = { version = "0.9.0", default-features = false, features = ["rust-crypto"] }
 # The relay's self-signed DTLS certificate.
 p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
