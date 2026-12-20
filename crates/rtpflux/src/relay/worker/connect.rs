@@ -371,44 +371,68 @@ impl Worker {
         }
     }
 
-    /// Send what other workers passed here, in batches.
+    /// Send what other workers passed here, in batches of at most the
+    /// worker's batch (its buffers hold that many packets), up to
+    /// [`FORWARD_QUEUE`] packets of each channel per call: what arrives
+    /// meanwhile comes with a wake-up of its own.
     pub(super) fn drain_forwarded(&mut self) {
         let size = self.packet_buffer;
         let now = self.now_ms();
         let mut k = 0;
         while k < self.incoming.len() {
-            let mut items = [(Slot::new(0), None::<SocketAddr>, 0usize, 0usize); MAX_BATCH];
-            let mut n = 0;
+            let mut taken = 0;
             let mut gone = false;
-            while n < MAX_BATCH {
-                let f = match self.incoming[k].2.try_recv() {
-                    Ok(f) => f,
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        gone = true;
-                        break;
-                    }
-                };
-                let i = n;
-                let len = usize::from(f.len);
-                let Some(dst) = self.target_of(f.slot) else {
-                    self.stats.dropped.fetch_add(1, Ordering::Relaxed);
-                    continue;
-                };
-                self.bufs[i * size..i * size + len].copy_from_slice(&f.data[..len]);
-                match self.outbound(f.slot, i * size, len) {
-                    (send_slot, Some(len)) => {
-                        items[n] = (send_slot, Some(dst), i, len);
-                        n += 1;
-                        // Media from the other worker reaches it.
-                        self.mark_sent(f.slot, now);
-                    }
-                    _ => {
+            loop {
+                let mut items = [(Slot::new(0), None::<SocketAddr>, 0usize, 0usize); MAX_BATCH];
+                let mut n = 0;
+                let mut empty = false;
+                while n < self.batch && taken < FORWARD_QUEUE {
+                    let f = match self.incoming[k].2.try_recv() {
+                        Ok(f) => f,
+                        Err(TryRecvError::Empty) => {
+                            empty = true;
+                            break;
+                        }
+                        Err(TryRecvError::Disconnected) => {
+                            gone = true;
+                            break;
+                        }
+                    };
+                    taken += 1;
+                    let i = n;
+                    let len = usize::from(f.len);
+                    let Some(dst) = self.target_of(f.slot) else {
                         self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    // A packet longer than a buffer (`packet_buffer` may be
+                    // below `FORWARD_MAX`) would run into the next one.
+                    let Some((dst_buf, src)) = (len <= size)
+                        .then(|| self.bufs.get_mut(i * size..i * size + len))
+                        .flatten()
+                        .zip(f.data.get(..len))
+                    else {
+                        self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    };
+                    dst_buf.copy_from_slice(src);
+                    match self.outbound(f.slot, i * size, len) {
+                        (send_slot, Some(len)) => {
+                            items[n] = (send_slot, Some(dst), i, len);
+                            n += 1;
+                            // Media from the other worker reaches it.
+                            self.mark_sent(f.slot, now);
+                        }
+                        _ => {
+                            self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
+                self.send_grouped(&items[..n]);
+                if empty || gone || taken >= FORWARD_QUEUE {
+                    break;
+                }
             }
-            self.send_grouped(&items[..n]);
             if gone {
                 self.incoming.swap_remove(k);
             } else {

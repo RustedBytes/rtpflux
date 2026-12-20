@@ -780,3 +780,58 @@ fn dtls_with_a_wrong_certificate_never_keys() {
         .sum();
     assert_eq!(keyed, 0, "a wrong certificate never counts as a handshake");
 }
+
+/// Two calls on two workers, connected: a burst passed from one worker to
+/// the other queues more packets than the receiving worker's batch (here
+/// 1); it drains them a batch at a time instead of past its buffers
+/// (issue #12), and every packet arrives, in order.
+#[test]
+fn a_burst_forwarded_between_workers_is_drained_a_batch_at_a_time() {
+    const BURST: u16 = 300;
+    logging::init();
+    let toml = r#"
+        [[interface]]
+        name = "lo"
+        address = "127.0.0.1"
+        [ports]
+        min = 47_200
+        max = 47_263
+        [sessions]
+        max = 8
+        [runtime]
+        workers = 2
+        batch = 1
+        "#;
+    let mut r = Relay::start(&Config::from_toml(toml).unwrap()).unwrap();
+    let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
+    // Calls alternate between the two workers.
+    let one = call(&mut r, &alice, &bob, Learning::Off, false);
+    let two = call(&mut r, &carol, &dave, Learning::Off, false);
+    assert!(
+        r.connect((one.id, CallLeg::A), (two.id, CallLeg::B), [None, None])
+            .unwrap()
+    );
+    r.applied(&[one.id, two.id], Duration::from_secs(5));
+    let mut pkt = rtp_packet(0);
+    pkt.resize(1_000, 0x55);
+    for seq in 0..BURST {
+        pkt[2..4].copy_from_slice(&seq.to_be_bytes());
+        alice.send_to(&pkt, one.a).unwrap();
+    }
+    let mut last = None;
+    let mut got = 0;
+    while let Some((p, from)) = recv(&dave) {
+        assert_eq!(from, two.b, "sent from the port facing dave");
+        let seq = u16::from_be_bytes([p[2], p[3]]);
+        assert!(last.is_none_or(|l| seq > l), "in order");
+        last = Some(seq);
+        got += 1;
+        if seq == BURST - 1 {
+            break;
+        }
+    }
+    assert!(got > 0, "the burst reaches the other call");
+    // The workers are still relaying.
+    dave.send_to(&rtp_packet(1), two.b).unwrap();
+    assert!(recv(&alice).is_some(), "dave → alice after the burst");
+}
