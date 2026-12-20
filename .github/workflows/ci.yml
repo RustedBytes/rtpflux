@@ -2,6 +2,9 @@
 # with and without the optional features, the web UI bundle, the XDP
 # program and its kernel tests, and real calls through Kamailio to SIPp,
 # FreeSWITCH and a ZRTP phone, and through ferrosip.
+#
+# Each job runs only when the change touches what it checks (see the
+# `changes` job); a change to this workflow, or a manual run, runs them all.
 name: CI
 
 on:
@@ -22,8 +25,68 @@ env:
   CARGO_INCREMENTAL: "0"
 
 jobs:
+  # Which areas the change touches: the files changed against the pull
+  # request's base, or since the previous push to main. Anything it cannot
+  # tell (a manual run, a new branch, a force push) counts as everything.
+  changes:
+    name: Changed areas
+    runs-on: ubuntu-24.04
+    outputs:
+      rust: ${{ steps.areas.outputs.rust }}
+      shell: ${{ steps.areas.outputs.shell }}
+      python: ${{ steps.areas.outputs.python }}
+      webui: ${{ steps.areas.outputs.webui }}
+      xdp: ${{ steps.areas.outputs.xdp }}
+      integration: ${{ steps.areas.outputs.integration }}
+      ferroswitch: ${{ steps.areas.outputs.ferroswitch }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case $EVENT in
+            pull_request) base=$PR_BASE ;;
+            push) base=$BEFORE ;;
+            *) base= ;;
+          esac
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git diff --name-only "$base" HEAD > changed.txt
+          else
+            echo "no base to compare with: running everything"
+            echo .github/workflows/ci.yml > changed.txt
+          fi
+          cat changed.txt
+          # The web UI's sources are not part of any Rust build (its built
+          # bundle in webui/assets is).
+          grep -v '^crates/rtpflux/webui/ui/' changed.txt > built.txt || true
+          # area <name> <file list> <regex>: true when a file in the list
+          # matches, or this workflow changed.
+          area() {
+            if grep -qE "$3|^\.github/workflows/ci\.yml$" "$2"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          rust='^crates/|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^config/|^conformance/'
+          area rust built.txt "$rust"
+          area shell changed.txt '\.sh$'
+          area python changed.txt '\.py$|^ruff\.toml$|^examples/scenarios/'
+          area webui changed.txt '^crates/rtpflux/webui/'
+          area xdp built.txt '^crates/rtpflux-(xdp|xdp-common|xdp-ebpf|core)/|^crates/rtpflux/(src/relay/|src/config\.rs$|tests/xdp_e2e)|^Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^scripts/xdp-e2e\.sh$'
+          area integration built.txt "$rust|^Dockerfile$|^\.dockerignore$|^integration/"
+          area ferroswitch built.txt "$rust|^integration/ferroswitch/"
+          cat "$GITHUB_OUTPUT"
+
   lint:
     name: fmt and Clippy
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -36,6 +99,8 @@ jobs:
 
   shell:
     name: Shell scripts
+    needs: changes
+    if: needs.changes.outputs.shell == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -45,6 +110,8 @@ jobs:
 
   python:
     name: Python tooling (${{ matrix.python }})
+    needs: changes
+    if: needs.changes.outputs.python == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -62,6 +129,8 @@ jobs:
 
   test:
     name: Tests (${{ matrix.features }})
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -84,6 +153,8 @@ jobs:
 
   webui:
     name: Web UI bundle
+    needs: changes
+    if: needs.changes.outputs.webui == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -104,6 +175,8 @@ jobs:
 
   xdp:
     name: XDP program and kernel tests
+    needs: changes
+    if: needs.changes.outputs.xdp == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -144,6 +217,8 @@ jobs:
 
   ferroswitch:
     name: ferrosip sip-ua B2BUA + async SDK + rtpflux
+    needs: changes
+    if: needs.changes.outputs.ferroswitch == 'true'
     runs-on: ubuntu-24.04
     env:
       # The same read-only token as the integration job; without it the
@@ -172,6 +247,8 @@ jobs:
 
   integration:
     name: Kamailio, FreeSWITCH, ferrosip and ZRTP integration
+    needs: changes
+    if: needs.changes.outputs.integration == 'true'
     runs-on: ubuntu-24.04
     env:
       # ferrosip is a private repository: a read-only token for it (a
