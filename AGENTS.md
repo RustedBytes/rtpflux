@@ -146,7 +146,8 @@ Run before reporting a change as done:
 
     cargo fmt --check
     cargo clippy --all-targets      # pedantic, must be warning-free
-    cargo test                      # includes the conformance vectors
+    cargo nextest run --workspace   # includes the conformance vectors
+    cargo test --workspace --doc    # doctests (nextest does not run them)
     (cd crates/rtpflux-xdp-ebpf && cargo clippy --release)   # when the XDP side changed (pedantic too)
 
 `cargo test -p rtpflux --test conformance` checks SRTP/SRTCP, SDES key
@@ -181,6 +182,9 @@ material (SRTP keys, DTLS secrets) in it.
 - Protocol behaviour is also cross-checked against an external reference
   model through differential tests; keep the pure crates' APIs free of I/O
   so they can be driven that way.
+- Tests run in parallel across binaries (nextest): a test that binds
+  ports takes a block no other test in any binary uses (see
+  `docs/testing.md`).
 - Report the checks you actually ran; say which were not run.
 
 ## 7. Change management

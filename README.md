@@ -215,7 +215,8 @@ run:
 ```sh
 cargo fmt --check
 cargo clippy --workspace --all-targets
-cargo test --workspace
+cargo nextest run --workspace   # or cargo test --workspace
+cargo test --workspace --doc
 ```
 
 ## Licence

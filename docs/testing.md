@@ -1,8 +1,10 @@
 # Testing
 
 rtpflux is checked in five ways, from fast unit tests to real browsers,
-SIP servers and the kernel. CI (`.github/workflows/ci.yml`) runs all of
-them on every push: formatting and Clippy, the test suite with and without
+SIP servers and the kernel. CI (`.github/workflows/ci.yml`) runs them on
+pushes and pull requests, each job only when the change touches what it
+checks (a change to the workflow, or a manual run, runs them all):
+formatting and Clippy, the test suite with and without
 the optional features, the web UI bundle, the XDP program with
 `xdp-selftest` and `xdp-e2e` (GitHub's runners allow `sudo`), and the
 Kamailio, OpenSIPS and FreeSWITCH bench.
@@ -10,8 +12,18 @@ Kamailio, OpenSIPS and FreeSWITCH bench.
 ## 1. The test suite
 
 ```sh
-cargo test --workspace
+cargo nextest run --workspace    # cargo install cargo-nextest
+cargo test --workspace --doc     # nextest does not run doctests
 ```
+
+`cargo test --workspace` runs the same tests, one test binary at a time;
+[nextest](https://nexte.st) runs every test in a process of its own, all
+binaries at once. Tests that start a relay bind real ports on loopback, so
+each test binary has port ranges of its own, and each test a block within
+them: a new test takes a block no other test, in any binary, uses (and
+does not count blocks at run time, in a process-wide counter). The test
+profile keeps line tables only (`[profile.test]` in `Cargo.toml`), which
+makes the many test binaries much faster to link.
 
 This runs, without root:
 
