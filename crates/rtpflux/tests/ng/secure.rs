@@ -11,7 +11,7 @@ use std::time::Duration;
 #[test]
 fn sdes_offerer_bridged_to_plain_answerer() {
     use rtpflux_srtp::{MasterKey, Protect, Suite, Unprotect};
-    let srv = server(45_600);
+    let srv = server(21_100);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let offer_sdp = format!(
@@ -118,7 +118,7 @@ fn sdes_offerer_bridged_to_plain_answerer() {
 /// accepts it, the offerer gets a single candidate.
 #[test]
 fn ice_lite_and_rtcp_mux_in_the_sdp() {
-    let srv = server(46_000);
+    let srv = server(21_200);
     let client = endpoint();
     let offer_sdp = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
         a=ice-options:trickle\r\nm=audio 5000 RTP/AVP 0\r\na=ice-ufrag:peer\r\na=ice-pwd:peerpasswordpeerpassword\r\n\
@@ -289,7 +289,7 @@ pub(crate) fn srtp_both_ways(
 fn dtls_offerer_bridged_to_plain_answerer() {
     use rtpflux::dtls::{Association, Identity};
     use rtpflux_core::dtls::{Fingerprint, Role};
-    let srv = server(46_800);
+    let srv = server(21_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let peer = Identity::generate().unwrap();
@@ -364,7 +364,7 @@ fn dtls_offerer_bridged_to_plain_answerer() {
 fn plain_offerer_bridged_to_passive_dtls_answerer() {
     use rtpflux::dtls::{Association, Identity};
     use rtpflux_core::dtls::{Fingerprint, Role};
-    let srv = server(47_000);
+    let srv = server(21_600);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let peer = Identity::generate().unwrap();

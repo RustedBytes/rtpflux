@@ -75,7 +75,7 @@ fn create(x: &str, key: &str) -> Value {
 #[test]
 fn what_keys_refuse_and_replay() {
     let dir = temp_dir("api");
-    let (daemon, sock) = relay(&dir, 64_800);
+    let (daemon, sock) = relay(&dir, 37_500);
     let mut api = Client::connect(&sock).unwrap();
 
     // First attempted longer ago than the ledger keeps: `expired`, and
@@ -153,7 +153,7 @@ fn what_keys_refuse_and_replay() {
     // Across a restart: the outcomes are kept.
     drop(api);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 64_800);
+    let (daemon, sock) = relay(&dir, 37_500);
     let mut api = Client::connect(&sock).unwrap();
     let r = raw(&mut api, "endpoint.create", create("a", "k-a"), Some("o-9"));
     assert_eq!(r["replayed"], true, "{r}");
@@ -176,7 +176,7 @@ fn what_keys_refuse_and_replay() {
 #[test]
 fn external_ids_live_die_and_are_replaced() {
     let dir = temp_dir("external");
-    let (daemon, sock) = relay(&dir, 64_880);
+    let (daemon, sock) = relay(&dir, 37_580);
     let mut api = Client::connect(&sock).unwrap();
     let x = json!({"codecs": ["PCMU"], "external_id": "leg-1"});
     let e = api
@@ -230,7 +230,7 @@ fn external_ids_live_die_and_are_replaced() {
     // from the lookup (the live one has the name).
     drop(api);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 64_880);
+    let (daemon, sock) = relay(&dir, 37_580);
     let mut api = Client::connect(&sock).unwrap();
     let found = api
         .call("endpoint.lookup", json!({"external_id": "leg-1"}))

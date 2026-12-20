@@ -9,7 +9,7 @@ use std::time::Duration;
 
 #[test]
 fn the_answerer_re_invites_and_hangs_up() {
-    let srv = server(48_200);
+    let srv = server(22_200);
     let client = endpoint();
     let (a, b, b2, a2) = (endpoint(), endpoint(), endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
@@ -128,7 +128,7 @@ fn query_and_delete_by_the_answerers_tag(client: &UdpSocket, srv: SocketAddr) {
 
 #[test]
 fn a_stream_is_disabled_and_added_back_without_touching_the_others() {
-    let srv = server(48_400);
+    let srv = server(22_300);
     let client = endpoint();
     let (a_audio, a_video, b_audio, b_video) = (endpoint(), endpoint(), endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
@@ -226,7 +226,7 @@ fn a_stream_is_disabled_and_added_back_without_touching_the_others() {
 
 #[test]
 fn hold_with_an_unspecified_address_and_resume() {
-    let srv = server(48_600);
+    let srv = server(22_400);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
@@ -319,7 +319,7 @@ fn hold_with_an_unspecified_address_and_resume() {
 /// same roles, media both ways.
 #[test]
 fn a_failed_re_invite_leaves_the_call_as_it_was() {
-    let srv = server(46_600);
+    let srv = server(21_400);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();

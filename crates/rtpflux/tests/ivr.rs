@@ -232,7 +232,7 @@ fn press(caller: &UdpSocket, to: SocketAddr, seq: &mut u16, inband: bool, event:
 #[test]
 fn keys_and_tones_to_an_endpoint() {
     let dir = temp_dir("send");
-    let (daemon, sock) = relay(&dir, 62_100, "");
+    let (daemon, sock) = relay(&dir, 34_900, "");
     let mut api = Client::connect(&sock).unwrap();
     let caller = UdpSocket::bind("127.0.0.1:0").unwrap();
     let (id, _) = endpoint(&mut api, &caller);
@@ -310,7 +310,7 @@ fn detectors_policies_and_sensitive_digits() {
     std::fs::create_dir_all(&rec).unwrap();
     let (daemon, sock) = relay(
         &dir,
-        62_300,
+        35_000,
         &format!("[recording]\ndir = \"{}\"", rec.display()),
     );
     let mut api = Client::connect(&sock).unwrap();
@@ -463,7 +463,7 @@ fn wav(path: &Path, ms: u32) {
 #[test]
 fn playback_queues_and_barge_in() {
     let dir = temp_dir("queue");
-    let (daemon, sock) = relay(&dir, 62_500, "");
+    let (daemon, sock) = relay(&dir, 35_100, "");
     let mut api = Client::connect(&sock).unwrap();
     let mut ev = Events::new(
         &sock,
@@ -542,7 +542,7 @@ fn playback_queues_and_barge_in() {
 #[test]
 fn playback_ends_are_kept() {
     let dir = temp_dir("ends");
-    let (daemon, sock) = relay(&dir, 62_600, "");
+    let (daemon, sock) = relay(&dir, 35_200, "");
     let mut api = Client::connect(&sock).unwrap();
     let mut ev = Events::new(
         &sock,

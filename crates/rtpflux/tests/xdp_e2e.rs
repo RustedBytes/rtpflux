@@ -78,8 +78,8 @@ fn config() -> Config {
         name = "b6"
         address = "fd78::1"
         [ports]
-        min = 46000
-        max = 46063
+        min = 51900
+        max = 51963
         [sessions]
         max = 16
         timeout = 3

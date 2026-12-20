@@ -119,7 +119,7 @@ fn offer() -> Value {
 )]
 fn fencing_by_authority_epochs() {
     let dir = temp_dir("fencing");
-    let (daemon, sock) = relay(&dir, 63_500);
+    let (daemon, sock) = relay(&dir, 34_500);
     let mut a = Client::connect(&sock).unwrap();
     let hello = a.call("hello", Value::Null).unwrap();
     assert_eq!(hello["guarantees"]["fencing"], "authority_epochs");
@@ -306,7 +306,7 @@ fn fencing_by_authority_epochs() {
 
     // Restarted: the epochs are as they were; the stale controller is
     // still refused, the current one goes on.
-    let (daemon, sock) = relay(&dir, 63_500);
+    let (daemon, sock) = relay(&dir, 34_500);
     let mut a = Client::connect(&sock).unwrap();
     assert_eq!(
         code(a.call(
@@ -373,7 +373,7 @@ fn mixer_recordings_are_fenced() {
     std::fs::create_dir_all(dir.join("rec")).unwrap();
     let (daemon, sock) = relay_with(
         &dir,
-        63_600,
+        34_600,
         &format!("[recording]\ndir = \"{}\"", dir.join("rec").display()),
     );
     let mut a = Client::connect(&sock).unwrap();
@@ -444,7 +444,7 @@ fn video_offer(port: u16) -> String {
 #[allow(clippy::too_many_lines)] // One room's life under [ha].
 fn video_rooms_are_fenced() {
     let dir = temp_dir("video");
-    let (daemon, sock) = relay(&dir, 63_680);
+    let (daemon, sock) = relay(&dir, 34_680);
     let mut a = Client::connect(&sock).unwrap();
     let lease = now_ms() + 60_000;
     for group in ["room-1", "other"] {
@@ -513,7 +513,7 @@ fn video_rooms_are_fenced() {
     // A restart: the router comes back with its group.
     drop(a);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 63_680);
+    let (daemon, sock) = relay(&dir, 34_680);
     let mut a = Client::connect(&sock).unwrap();
     let destroy = json!({"router_id": router});
     assert_eq!(
@@ -534,7 +534,7 @@ fn video_rooms_are_fenced() {
 #[test]
 fn an_acknowledged_claim_is_on_the_disk() {
     let dir = temp_dir("claim-disk");
-    let (daemon, sock) = relay(&dir, 64_300);
+    let (daemon, sock) = relay(&dir, 34_800);
     let mut a = Client::connect(&sock).unwrap();
     let on_disk = || std::fs::read_to_string(dir.join("ownership.json")).unwrap();
     let lease = now_ms() + 60_000;

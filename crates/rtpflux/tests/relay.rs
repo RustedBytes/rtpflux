@@ -125,7 +125,7 @@ fn installed(r: &mut Relay, ports: &CallPorts) {
 
 #[test]
 fn relays_both_directions_unchanged() {
-    let mut r = relay(42_000, 32, 60);
+    let mut r = relay(47_400, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let ports = call(&mut r, &a, &b, Learning::Off, false);
     std::thread::sleep(Duration::from_millis(50)); // let the worker install the call
@@ -146,7 +146,7 @@ fn relays_both_directions_unchanged() {
 
 #[test]
 fn rtcp_is_relayed_on_the_odd_port() {
-    let mut r = relay(42_200, 32, 60);
+    let mut r = relay(47_500, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let (a_rtcp, b_rtcp) = (endpoint(), endpoint());
     let ports = r
@@ -172,7 +172,7 @@ fn rtcp_is_relayed_on_the_odd_port() {
 
 #[test]
 fn latches_onto_the_real_source() {
-    let mut r = relay(42_400, 32, 60);
+    let mut r = relay(47_600, 32, 60);
     let (a_sdp, a_real, b) = (endpoint(), endpoint(), endpoint());
     // A's SDP names one address, but A actually sends from another (a NAT).
     let ports = call(&mut r, &a_sdp, &b, Learning::Immediate, false);
@@ -186,7 +186,7 @@ fn latches_onto_the_real_source() {
 
 #[test]
 fn strict_source_drops_strangers() {
-    let mut r = relay(42_600, 32, 60);
+    let mut r = relay(47_700, 32, 60);
     let (a, b, stranger) = (endpoint(), endpoint(), endpoint());
     let ports = call(&mut r, &a, &b, Learning::Off, true);
     std::thread::sleep(Duration::from_millis(50));
@@ -206,7 +206,7 @@ fn strict_source_drops_strangers() {
 
 #[test]
 fn bursts_are_relayed_in_batches_and_in_order() {
-    let mut r = relay(42_800, 32, 60);
+    let mut r = relay(47_800, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let ports = call(&mut r, &a, &b, Learning::Off, false);
     std::thread::sleep(Duration::from_millis(50));
@@ -222,7 +222,7 @@ fn bursts_are_relayed_in_batches_and_in_order() {
 #[test]
 fn deleted_calls_stop_and_their_ports_are_reused() {
     // 4 pairs, 2 workers: each shard holds one call.
-    let mut r = relay(43_000, 4, 60);
+    let mut r = relay(47_900, 4, 60);
     let (a, b) = (endpoint(), endpoint());
     let first = call(&mut r, &a, &b, Learning::Off, false);
     let second = call(&mut r, &a, &b, Learning::Off, false);
@@ -255,7 +255,7 @@ fn deleted_calls_stop_and_their_ports_are_reused() {
 
 #[test]
 fn idle_calls_time_out() {
-    let mut r = relay(43_200, 8, 1);
+    let mut r = relay(48_000, 8, 1);
     let (a, b) = (endpoint(), endpoint());
     let _ports = call(&mut r, &a, &b, Learning::Off, false);
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -312,7 +312,7 @@ fn srtp_call(
 
 #[test]
 fn bridges_srtp_and_rtp_both_ways() {
-    let mut r = relay(44_000, 32, 60);
+    let mut r = relay(48_100, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let (ka, ra) = (
         key(1, Suite::AesCm128HmacSha1_80),
@@ -339,7 +339,7 @@ fn bridges_srtp_and_rtp_both_ways() {
 
 #[test]
 fn forged_and_replayed_srtp_is_dropped_and_does_not_latch() {
-    let mut r = relay(44_200, 32, 60);
+    let mut r = relay(48_200, 32, 60);
     let (a, b, mallory) = (endpoint(), endpoint(), endpoint());
     let (ka, ra) = (
         key(3, Suite::AesCm128HmacSha1_80),
@@ -373,7 +373,7 @@ fn forged_and_replayed_srtp_is_dropped_and_does_not_latch() {
 
 #[test]
 fn srtp_to_srtp_reencrypts_and_srtcp_works() {
-    let mut relay_ = relay(44_400, 32, 60);
+    let mut relay_ = relay(48_300, 32, 60);
     let (a, b, a_rtcp, b_rtcp) = (endpoint(), endpoint(), endpoint(), endpoint());
     let keys = [1, 2, 3, 4].map(|f| key(f + 20, Suite::AesCm128HmacSha1_80));
     let mk = |s: &UdpSocket, c: &UdpSocket, inbound, outbound| Side {
@@ -415,7 +415,7 @@ fn srtp_to_srtp_reencrypts_and_srtcp_works() {
 
 #[test]
 fn pending_keys_drop_until_the_answer_and_srtp_calls_stay_in_userspace() {
-    let mut r = relay(44_600, 32, 60);
+    let mut r = relay(48_400, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let kb = key(5, Suite::AesCm128HmacSha1_80);
     let pending = Side {
@@ -456,7 +456,7 @@ fn pending_keys_drop_until_the_answer_and_srtp_calls_stay_in_userspace() {
 
 #[test]
 fn muxed_rtcp_goes_between_rtp_and_rtcp_ports() {
-    let mut r = relay(44_800, 32, 60);
+    let mut r = relay(48_500, 32, 60);
     let (a, b, b_rtcp) = (endpoint(), endpoint(), endpoint());
     // A muxes RTCP onto its RTP port; B does not.
     let ports = r
@@ -540,7 +540,7 @@ fn ice_check(user: &[u8], pwd: &[u8], nominate: bool) -> Vec<u8> {
 
 #[test]
 fn ice_lite_answers_checks_and_follows_the_nominated_address() {
-    let mut r = relay(45_800, 32, 60);
+    let mut r = relay(48_600, 32, 60);
     let (a_sdp, a_real, b) = (endpoint(), endpoint(), endpoint());
     let ice = IceCreds {
         ufrag: UFRAG,
@@ -650,7 +650,7 @@ fn exchange_media(
 
 #[test]
 fn dtls_srtp_with_the_relay_as_server() {
-    let mut r = relay(46_200, 32, 60);
+    let mut r = relay(48_700, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let peer = Identity::generate().unwrap();
     let ports = r
@@ -710,7 +710,7 @@ fn dtls_srtp_with_the_relay_as_server() {
 
 #[test]
 fn dtls_srtp_with_the_relay_as_client() {
-    let mut r = relay(46_400, 32, 60);
+    let mut r = relay(48_800, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let peer = Identity::generate().unwrap();
     let ports = r
@@ -739,7 +739,7 @@ fn dtls_srtp_with_the_relay_as_client() {
 
 #[test]
 fn dtls_with_a_wrong_certificate_never_keys() {
-    let mut r = relay(46_600, 32, 60);
+    let mut r = relay(48_900, 32, 60);
     let (a, b) = (endpoint(), endpoint());
     let (peer, impostor) = (Identity::generate().unwrap(), Identity::generate().unwrap());
     let ports = r

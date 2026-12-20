@@ -27,7 +27,7 @@ fn udptl(seq: u16) -> Vec<u8> {
 
 #[test]
 fn t38_streams_are_relayed_packet_for_packet() {
-    let srv = server(50_600);
+    let srv = server(23_400);
     let client = endpoint();
     let (a_audio, a_fax, b_audio, b_fax) = (endpoint(), endpoint(), endpoint(), endpoint());
     let port = |s: &std::net::UdpSocket| s.local_addr().unwrap().port();

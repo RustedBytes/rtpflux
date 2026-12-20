@@ -217,7 +217,7 @@ fn generations(dir: &Path) -> Vec<u64> {
 fn a_kill_after_compactions_loses_nothing_acknowledged() {
     let dir = temp_dir("kill");
     let sock = dir.join("api.sock");
-    let (relay, mut api) = start(&dir, 47_100);
+    let (relay, mut api) = start(&dir, 35_300);
     let first = *generations(&dir).last().unwrap();
 
     // What lives: a room (a mixer, a router, a publisher and a
@@ -337,7 +337,7 @@ fn a_kill_after_compactions_loses_nothing_acknowledged() {
     // SIGKILL, and a restart.
     drop(api);
     drop(relay);
-    let (relay, mut api) = start(&dir, 47_100);
+    let (relay, mut api) = start(&dir, 35_300);
     let restored = inventory(&mut api);
     assert_eq!(
         before, restored,
@@ -376,7 +376,7 @@ fn a_kill_after_compactions_loses_nothing_acknowledged() {
     // A second kill straight after the restart: the same again.
     drop(api);
     drop(relay);
-    let (relay, mut api) = start(&dir, 47_100);
+    let (relay, mut api) = start(&dir, 35_300);
     let second = inventory(&mut api);
     assert_eq!(second, restored, "a second restart");
     // The room too (routers are not in the inventory): a snapshot taken
@@ -411,7 +411,7 @@ fn ng(port: u16, pairs: &[(&str, &str)]) -> String {
 }
 
 /// The second test's ports.
-const UNKEYED: u16 = 49_200;
+const UNKEYED: u16 = 36_400;
 
 /// Changes without a key (the native API's, the ng protocol's) reach the
 /// journal within a second: a kill after that keeps them, a destroy

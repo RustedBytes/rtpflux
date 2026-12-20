@@ -94,8 +94,8 @@ fn a_call_is_recorded_as_pcap() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 49600
-        max = 49663
+        min = 45900
+        max = 45963
         [sessions]
         max = 8
         [runtime]
@@ -193,6 +193,20 @@ fn seqs(dir: &std::path::Path, name: &str) -> Vec<u16> {
         .collect()
 }
 
+/// The sequence numbers in `name` once they are `want` (or after 5 s): a
+/// recording is written after its packets are relayed, later on a busy
+/// machine.
+fn seqs_once(dir: &std::path::Path, name: &str, want: &[u16]) -> Vec<u16> {
+    let end = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let got = seqs(dir, name);
+        if got == want || std::time::Instant::now() > end {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// `record-call: yes` on the offer records from the start; `pause
 /// recording` leaves packets out, `start recording` goes on in the same
 /// file.
@@ -206,8 +220,8 @@ fn record_call_paused_and_resumed() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 56500
-        max = 56563
+        min = 46100
+        max = 46163
         [sessions]
         max = 8
         [runtime]
@@ -277,8 +291,7 @@ fn record_call_paused_and_resumed() {
         ng("5", &[("command", b"stop recording"), common[0]]).0,
         "ok"
     );
-    std::thread::sleep(Duration::from_millis(100));
-    let first = seqs(&dir, "rec_2@x-f-1.pcap");
+    let first = seqs_once(&dir, "rec_2@x-f-1.pcap", &[0, 1, 4]);
     assert_eq!(first, vec![0, 1, 4], "nothing while paused, one file");
     // Started again after the stop: a new file; the first is left alone.
     assert_eq!(
@@ -291,8 +304,7 @@ fn record_call_paused_and_resumed() {
         ng("7", &[("command", b"stop recording"), common[0]]).0,
         "ok"
     );
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(seqs(&dir, "rec_2@x-f-1-2.pcap"), vec![5]);
+    assert_eq!(seqs_once(&dir, "rec_2@x-f-1-2.pcap", &[5]), vec![5]);
     assert_eq!(seqs(&dir, "rec_2@x-f-1.pcap"), vec![0, 1, 4]);
     std::fs::remove_dir_all(&dir).unwrap();
 }

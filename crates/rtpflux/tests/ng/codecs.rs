@@ -69,7 +69,7 @@ pub(crate) fn codec_call(
 /// between Opus's 48 kHz clock and G.711's 8 kHz one.
 #[test]
 fn opus_is_transcoded_to_pcmu_when_the_answerer_takes_it() {
-    let srv = server(49_600);
+    let srv = server(22_900);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a, for_a, for_b) = codec_call(
@@ -148,7 +148,7 @@ fn opus_is_transcoded_to_pcmu_when_the_answerer_takes_it() {
 #[test]
 fn pcmu_is_transcoded_to_pcma_when_the_answerer_takes_it() {
     use rtpflux_core::g711::{ALAW_TO_ULAW, ULAW_TO_ALAW};
-    let srv = server(49_200);
+    let srv = server(22_700);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a, for_a, for_b) = codec_call(
@@ -215,7 +215,7 @@ fn pcmu_is_transcoded_to_pcma_when_the_answerer_takes_it() {
 /// cannot cover media the relay rewrites.
 #[test]
 fn a_transcoded_call_drops_zrtp() {
-    let srv = server(50_400);
+    let srv = server(23_300);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (_, _, for_a, for_b) = codec_call(
@@ -242,7 +242,7 @@ fn a_transcoded_call_drops_zrtp() {
 
 #[test]
 fn no_transcoding_when_the_answerer_keeps_pcmu() {
-    let srv = server(49_400);
+    let srv = server(22_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a, for_a, _) = codec_call(
@@ -280,7 +280,7 @@ fn pcmu_to_g722_and_g729() {
         .into_iter()
         .enumerate()
     {
-        let srv = server(50_800 + 200 * u16::try_from(k).unwrap());
+        let srv = server(23_500 + 100 * u16::try_from(k).unwrap());
         let client = endpoint();
         let (a, b) = (endpoint(), endpoint());
         let flag = format!("codec-transcode-{name}");
@@ -336,7 +336,7 @@ fn pcmu_to_g722_and_g729() {
 /// `octet-align=1`) is not transcoded: nothing is added.
 #[test]
 fn bandwidth_efficient_amr_is_not_transcoded() {
-    let srv = server(51_200);
+    let srv = server(23_900);
     let client = endpoint();
     let a = endpoint();
     let offer = format!(
@@ -369,7 +369,7 @@ fn bandwidth_efficient_amr_is_not_transcoded() {
 #[cfg(feature = "amr")]
 #[test]
 fn pcmu_to_amr_octet_aligned() {
-    let srv = server(51_400);
+    let srv = server(24_000);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let sdp = |s: &UdpSocket, body: &str| {
@@ -435,7 +435,7 @@ fn pcmu_to_amr_octet_aligned() {
 /// a dynamic payload type may be renumbered, so it passes.
 #[test]
 fn an_answer_with_only_unoffered_static_codecs_is_refused() {
-    let srv = server(58_400);
+    let srv = server(28_400);
     let client = endpoint();
     let sdp = |port: u16, fmts: &str| {
         format!(
@@ -484,7 +484,7 @@ fn an_answer_with_only_unoffered_static_codecs_is_refused() {
 /// (rtpengine's key), and the offer still succeeds.
 #[test]
 fn ignored_codec_options_are_warned_about() {
-    let srv = server(58_600);
+    let srv = server(28_500);
     let client = endpoint();
     let warning = |cookie: &str, id: &[u8], flags: &[&[u8]]| {
         let (r, _, raw) = call(
@@ -523,7 +523,7 @@ fn ignored_codec_options_are_warned_about() {
 /// call works with what was kept.
 #[test]
 fn codecs_are_stripped_kept_and_reordered() {
-    let srv = server(54_000);
+    let srv = server(25_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a, ..) = codec_call(
@@ -634,7 +634,7 @@ fn codecs_are_stripped_kept_and_reordered() {
 /// `warning`; the offer and the answer still succeed.
 #[test]
 fn unknown_options_are_warned_about() {
-    let srv = server(54_200);
+    let srv = server(25_600);
     let client = endpoint();
     let send = |cookie: &str, command: &[u8], extra: Vec<(&str, V<'_>)>| {
         let sdp = sdp_for(if command == b"offer" { 4000 } else { 4002 });
@@ -687,7 +687,7 @@ fn unknown_options_are_warned_about() {
 #[test]
 fn ptime_repacketises_each_leg() {
     use std::time::Instant;
-    let srv = server(55_000);
+    let srv = server(26_100);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let sdp = |s: &UdpSocket, ptime: u16| {
@@ -770,7 +770,7 @@ fn ptime_repacketises_each_leg() {
 /// default 24 kbit/s. Parameters it cannot apply are warned about.
 #[test]
 fn the_opus_bitrate_is_set() {
-    let srv = server(59_100);
+    let srv = server(28_800);
     let client = endpoint();
     // A G.711 caller, a callee that takes the Opus the relay adds: the
     // relay encodes Opus for B. The mean payload of 25 packets of a tone.
@@ -848,7 +848,7 @@ fn the_opus_bitrate_is_set() {
 /// the answerer as 40 ms ones (one Opus frame each).
 #[test]
 fn ptime_repacketises_opus() {
-    let srv = server(61_600);
+    let srv = server(30_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let sdp = |s: &UdpSocket| {
@@ -915,7 +915,7 @@ fn ptime_repacketises_opus() {
 #[cfg(feature = "amr")]
 #[test]
 fn the_amr_mode_is_set() {
-    let srv = server(62_000);
+    let srv = server(30_700);
     let client = endpoint();
     let sdp = |s: &UdpSocket, body: &str| {
         format!(

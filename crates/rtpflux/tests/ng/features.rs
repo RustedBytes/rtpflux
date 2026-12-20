@@ -14,7 +14,7 @@ use std::time::Duration;
 /// timing out.
 #[test]
 fn dtmf_events_are_detected_and_queried() {
-    let srv = server(47_800);
+    let srv = server(22_100);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -135,7 +135,7 @@ pub(crate) fn dtmf_call(
 
 #[test]
 fn media_and_dtmf_are_blocked_and_unblocked() {
-    let srv = server(48_800);
+    let srv = server(22_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let sdp = |s: &UdpSocket| {
@@ -210,7 +210,7 @@ fn media_and_dtmf_are_blocked_and_unblocked() {
 
 #[test]
 fn rtcp_reports_reach_query_with_a_round_trip() {
-    let srv = server(49_000);
+    let srv = server(22_600);
     let client = endpoint();
     let (a, a_rtcp, b, b_rtcp) = (endpoint(), endpoint(), endpoint(), endpoint());
     let sdp = |rtp: &UdpSocket, rtcp: &UdpSocket| {
@@ -319,7 +319,7 @@ pub(crate) fn ulaw_wav(codes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn an_announcement_is_played_to_one_participant() {
-    let srv = server(49_800);
+    let srv = server(23_000);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (_, _, for_a, for_b) = codec_call(&client, srv.addr, b"play-1", (&a, &b), ("0", "0"), &[]);

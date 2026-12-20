@@ -117,7 +117,7 @@ fn talker(
 #[allow(clippy::too_many_lines)] // One recording's life, through a restart.
 fn pauses_are_confirmed_and_hold_nothing() {
     let dir = temp_dir("pause");
-    let (daemon, sock) = relay(&dir, 62_700);
+    let (daemon, sock) = relay(&dir, 47_000);
     let mut api = Client::connect(&sock).unwrap();
     let caller = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = caller.local_addr().unwrap().port();
@@ -211,7 +211,7 @@ fn pauses_are_confirmed_and_hold_nothing() {
     let paused2 = p["pauses"][1][0].as_u64().unwrap();
     drop(api);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 62_700);
+    let (daemon, sock) = relay(&dir, 47_000);
     let mut api = Client::connect(&sock).unwrap();
     let q = api
         .call("recording.query", json!({"recording_id": rid}))
@@ -281,7 +281,7 @@ fn pauses_are_confirmed_and_hold_nothing() {
 #[test]
 fn destroying_the_endpoint_finishes_its_recording() {
     let dir = temp_dir("destroy");
-    let (daemon, sock) = relay(&dir, 62_800);
+    let (daemon, sock) = relay(&dir, 47_100);
     let mut api = Client::connect(&sock).unwrap();
     let caller = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = caller.local_addr().unwrap().port();
@@ -365,7 +365,7 @@ fn destroying_the_endpoint_finishes_its_recording() {
 #[test]
 fn the_outcome_is_kept_without_subscribers() {
     let dir = temp_dir("nosub");
-    let (daemon, sock) = relay(&dir, 62_600);
+    let (daemon, sock) = relay(&dir, 46_900);
     let mut api = Client::connect(&sock).unwrap();
     let opts = json!({"flags": ["trust-address"], "endpoint-learning": "off"});
     let mut ids = Vec::new();

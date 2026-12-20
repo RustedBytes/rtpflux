@@ -7,16 +7,16 @@ use super::*;
 use rtpflux_xdp_common::FlowStats;
 use std::time::{Duration, Instant};
 
-fn relay(table: &Table) -> Relay {
-    relay_with(table, 1)
+/// A relay on port block `block` (64 ports from 37 900, a range no other
+/// test uses): fixed per test, as test runners may run each test in a
+/// process of its own, in parallel.
+fn relay(table: &Table, block: u16) -> Relay {
+    relay_with(table, 1, block)
 }
 
-fn relay_with(table: &Table, workers: usize) -> Relay {
-    // Each relay its own 64 ports: the tests run in parallel.
-    static NEXT_BLOCK: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+fn relay_with(table: &Table, workers: usize, block: u16) -> Relay {
     crate::test_logging::init();
-    let block = NEXT_BLOCK.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let min = 54_000 + 64 * block;
+    let min = 37_900 + 64 * block;
     let max = min + 63;
     let config = Config::from_toml(&format!(
         r#"
@@ -82,7 +82,7 @@ fn until(what: &str, mut cond: impl FnMut() -> bool) {
 #[test]
 fn a_settled_call_is_offloaded_counted_and_taken_back() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 0);
     let (a, b) = (endpoint(), endpoint());
     let ports = r
         .create_call(side(a.local_addr().unwrap()), side(b.local_addr().unwrap()))
@@ -195,7 +195,7 @@ fn errors_and_credentials_print_safely() {
 #[test]
 fn a_call_with_dtmf_detection_is_offloaded_with_its_events_going_up() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 1);
     let (a, b) = (endpoint(), endpoint());
     let with_dtmf = |s: Side| Side {
         dtmf: Some((Pt::new(101).unwrap(), 8000)),
@@ -234,7 +234,7 @@ fn a_call_with_dtmf_detection_is_offloaded_with_its_events_going_up() {
 fn a_recorded_call_stays_in_the_kernel_and_its_samples_reach_the_pcap() {
     use rtpflux_xdp_common::{flags, record_layout as rl};
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 2);
     let (a, b) = (endpoint(), endpoint());
     let ports = r
         .create_call(side(a.local_addr().unwrap()), side(b.local_addr().unwrap()))
@@ -307,8 +307,8 @@ fn datagrams_received_through_af_xdp_are_relayed_like_socket_ones() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 53100
-        max = 53163
+        min = 39500
+        max = 39563
         [sessions]
         max = 8
         [runtime]
@@ -353,7 +353,7 @@ fn datagrams_received_through_af_xdp_are_relayed_like_socket_ones() {
 #[test]
 fn an_empty_datagram_is_dropped_and_the_worker_keeps_relaying() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 3);
     let (a, b) = (endpoint(), endpoint());
     let ports = r
         .create_call(side(a.local_addr().unwrap()), side(b.local_addr().unwrap()))
@@ -374,7 +374,7 @@ fn an_empty_datagram_is_dropped_and_the_worker_keeps_relaying() {
 #[test]
 fn announcements_continue_one_stream() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 4);
     let (a, b) = (endpoint(), endpoint());
     let ports = r
         .create_call(side(a.local_addr().unwrap()), side(b.local_addr().unwrap()))
@@ -423,7 +423,7 @@ fn announcements_continue_one_stream() {
 #[test]
 fn a_deleted_bundle_member_gets_no_more_media() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 5);
     let (caller, callee, member_callee) = (endpoint(), endpoint(), endpoint());
     // A primary and a member sharing the primary's side-A port; payload
     // type 8 is the member's.
@@ -485,7 +485,7 @@ fn a_deleted_bundle_member_gets_no_more_media() {
 #[test]
 fn a_payload_type_no_bundle_member_has_is_dropped() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 6);
     let (caller, callee, member_callee) = (endpoint(), endpoint(), endpoint());
     let primary = r
         .create_call(
@@ -538,8 +538,8 @@ fn a_full_worker_hands_new_calls_to_another() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 53500
-        max = 53515
+        min = 39700
+        max = 39715
         [sessions]
         max = 4
         [runtime]
@@ -571,7 +571,7 @@ fn a_full_worker_hands_new_calls_to_another() {
 fn one_way_media_is_offloaded_with_unidirectional() {
     for unidirectional in [false, true] {
         let table = Table::default();
-        let mut r = relay(&table);
+        let mut r = relay(&table, if unidirectional { 11 } else { 7 });
         let (a, b) = (endpoint(), endpoint());
         let ports = r
             .create_call(
@@ -606,7 +606,7 @@ fn one_way_media_is_offloaded_with_unidirectional() {
 #[test]
 fn connected_calls_are_offloaded() {
     let table = Table::default();
-    let mut relay = relay(&table);
+    let mut relay = relay(&table, 8);
     let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
     let addr = |s: &UdpSocket| s.local_addr().unwrap();
     let one = relay
@@ -664,7 +664,7 @@ fn connected_calls_are_offloaded() {
 #[test]
 fn calls_connected_across_workers_are_offloaded() {
     let table = Table::default();
-    let mut relay = relay_with(&table, 2);
+    let mut relay = relay_with(&table, 2, 10);
     let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
     let addr = |s: &UdpSocket| s.local_addr().unwrap();
     let one = relay
@@ -711,7 +711,7 @@ fn calls_connected_across_workers_are_offloaded() {
 #[test]
 fn a_side_never_bound_has_ports_but_no_sockets_and_the_budget_holds() {
     let table = Table::default();
-    let mut r = relay(&table);
+    let mut r = relay(&table, 9);
     let peer = endpoint();
     let hidden = Side {
         rtp: None,

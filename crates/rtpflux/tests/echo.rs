@@ -32,8 +32,8 @@ fn relay(dir: &Path) -> (Daemon, PathBuf) {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 63000
-        max = 63063
+        min = 34300
+        max = 34363
         [sessions]
         max = 12
         state_file = "{}"

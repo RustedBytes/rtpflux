@@ -104,8 +104,8 @@ fn starts_serves_and_stops_saving_its_calls() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 52000
-        max = 52063
+        min = 33800
+        max = 33863
         [sessions]
         max = 8
         state_file = "{}"
@@ -162,11 +162,11 @@ fn a_taken_address_fails_to_start() {
     // Any free port but the media ports' (a control port among them is
     // refused by the configuration's checks, before any listening).
     let taken = std::iter::repeat_with(|| UdpSocket::bind("127.0.0.1:0").unwrap())
-        .find(|s| !(52_100..=52_163).contains(&s.local_addr().unwrap().port()))
+        .find(|s| !(33_900..=33_963).contains(&s.local_addr().unwrap().port()))
         .unwrap();
     let config = Config::from_toml(&format!(
         "[control]\nlisten = [\"{}\"]\n[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n\
-         [ports]\nmin = 52100\nmax = 52163\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n",
+         [ports]\nmin = 33900\nmax = 33963\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n",
         taken.local_addr().unwrap()
     ))
     .unwrap();
@@ -226,12 +226,12 @@ fn the_binary_checks_runs_and_stops_on_sigterm() {
     let dir = temp_dir("binary");
     let config = dir.join("rtpflux.toml");
     // A fixed ng port: the binary reports no bound address back.
-    let ng_addr = "127.0.0.1:52290";
+    let ng_addr = "127.0.0.1:34090";
     std::fs::write(
         &config,
         format!(
             "[control]\nlisten = [\"{ng_addr}\"]\n[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n\
-             [ports]\nmin = 52300\nmax = 52363\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n[log]\nformat = \"compact\"\n"
+             [ports]\nmin = 34100\nmax = 34163\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n[log]\nformat = \"compact\"\n"
         ),
     )
     .unwrap();

@@ -97,3 +97,8 @@ unsafe_code = "deny"
 pedantic = { level = "warn", priority = -1 }
 # rtp/rtcp, a_rtp/a_rtcp: the protocol's own vocabulary.
 similar_names = "allow"
+
+# Tests link the whole daemon into each of many binaries: line tables only
+# (backtraces keep files and lines) make them much faster to build and link.
+[profile.test]
+debug = "line-tables-only"

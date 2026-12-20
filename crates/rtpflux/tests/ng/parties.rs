@@ -114,7 +114,7 @@ fn count(v: Value<'_>, path: &[&[u8]]) -> usize {
 #[test]
 #[allow(clippy::too_many_lines)] // One call, step by step.
 fn a_party_in_two_dialogs() {
-    let srv = server(62_600);
+    let srv = server(31_000);
     let ng = Ng::new(srv.addr);
     let (alice, bob, carol) = (endpoint(), endpoint(), endpoint());
     // A second socket of Alice's for her dialog with Carol.
@@ -213,7 +213,7 @@ fn a_party_in_two_dialogs() {
 /// others left as they are; a re-offer from Carol finds it.
 #[test]
 fn a_dialog_between_two_parties_of_other_dialogs() {
-    let srv = server(62_800);
+    let srv = server(31_100);
     let ng = Ng::new(srv.addr);
     let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
     let (alice2, carol2) = (endpoint(), endpoint());
@@ -271,7 +271,7 @@ fn a_dialog_between_two_parties_of_other_dialogs() {
 /// `set-label`; `query` shows it under its label.
 #[test]
 fn subscriptions_by_label() {
-    let srv = server(63_000);
+    let srv = server(31_200);
     let ng = Ng::new(srv.addr);
     let (alice, bob) = (endpoint(), endpoint());
     ng.sdp(
@@ -317,7 +317,7 @@ fn subscriptions_by_label() {
 #[test]
 #[allow(clippy::too_many_lines)] // One call, step by step.
 fn directional_connect_copies() {
-    for (port, workers) in [(63_200, 1), (63_400, 2)] {
+    for (port, workers) in [(31_300, 1), (31_400, 2)] {
         let srv = server_full(
             port,
             "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"",

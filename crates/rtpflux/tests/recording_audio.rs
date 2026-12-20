@@ -301,7 +301,7 @@ fn assert_stereo(samples: &[f32], file: &Path) {
 #[test]
 fn wav_stereo_then_flac_mono_kept() {
     let dir = temp_dir("wav");
-    let mut c = control(&dir, 55_000);
+    let mut c = control(&dir, 46_300);
     let pcap = record_call(
         &mut c,
         &dir,
@@ -361,7 +361,7 @@ fn wav_stereo_then_flac_mono_kept() {
 #[test]
 fn an_opus_call_as_ogg_opus_and_mp3() {
     let dir = temp_dir("opus");
-    let mut c = control(&dir, 55_100);
+    let mut c = control(&dir, 46_400);
     let pcap = record_call(
         &mut c,
         &dir,
@@ -404,7 +404,7 @@ fn an_opus_call_as_ogg_opus_and_mp3() {
 #[test]
 fn bad_recording_options_are_refused() {
     let dir = temp_dir("bad");
-    let mut c = control(&dir, 55_200);
+    let mut c = control(&dir, 46_500);
     let a = endpoint();
     let offer = sdp(a.local_addr().unwrap().port(), false);
     ng(
@@ -452,7 +452,7 @@ fn recordings_are_uploaded_to_s3() {
     let dir = temp_dir("s3");
     logging::init();
     let config = Config::from_toml(&format!(
-        "[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n[ports]\nmin = 55300\nmax = 55363\n\
+        "[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n[ports]\nmin = 46600\nmax = 46663\n\
          [sessions]\nmax = 8\n[runtime]\nworkers = 1\n\
          [recording]\ndir = \"{}\"\nformat = \"wav\"\nstorage = \"s3\"\n\
          [recording.s3]\nbucket = \"{bucket_name}\"\nregion = \"us-east-1\"\nendpoint = \"{endpoint}\"\n\
@@ -510,7 +510,7 @@ fn recordings_are_uploaded_to_s3() {
 #[test]
 fn file_names_and_metadata() {
     let dir = temp_dir("naming");
-    let mut c = control(&dir, 55_400);
+    let mut c = control(&dir, 46_700);
     c.set_recording_naming(
         "rec-{section}",
         std::collections::BTreeMap::from([("company".to_owned(), "Acme Corp".to_owned())]),
@@ -550,7 +550,7 @@ fn file_names_and_metadata() {
 #[test]
 fn per_call_paths_and_names() {
     let dir = temp_dir("per-call");
-    let mut c = control(&dir, 55_500);
+    let mut c = control(&dir, 46_800);
     let wav: (&str, &[u8]) = ("format", b"wav");
     record_call(
         &mut c,

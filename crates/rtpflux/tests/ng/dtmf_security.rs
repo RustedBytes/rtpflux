@@ -65,7 +65,7 @@ fn block(client: &UdpSocket, srv: SocketAddr, cookie: &str, on: bool, more: &[(&
 
 #[test]
 fn keys_are_replaced_dropped_or_silenced() {
-    let srv = server(63_800);
+    let srv = server(31_600);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -161,7 +161,7 @@ fn keys_are_replaced_dropped_or_silenced() {
 /// `trigger-end` (`#`) back; then `trigger-end-digits`.
 #[test]
 fn a_trigger_switches_the_mode() {
-    let srv = server(64_000);
+    let srv = server(31_700);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -213,7 +213,7 @@ fn a_trigger_switches_the_mode() {
 /// later, as events.
 #[test]
 fn dtmf_delay_holds_keys_back() {
-    let srv = server(64_200);
+    let srv = server(31_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     dtmf_call(&client, srv.addr, &a, &b);
@@ -308,7 +308,7 @@ fn tones(code: Option<u8>, at: usize) -> Vec<u8> {
 /// hears 0's tones (after the first few milliseconds of the key).
 #[test]
 fn inband_keys_are_replaced() {
-    let srv = server(64_400);
+    let srv = server(31_900);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);

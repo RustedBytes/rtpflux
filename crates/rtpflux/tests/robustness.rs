@@ -399,7 +399,7 @@ fn ng_control_never_panics() {
     logging::init();
     let config = Config::from_toml(
         "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"\n\
-         [ports]\nmin = 41000\nmax = 41199\n[sessions]\nmax = 32\n[runtime]\nworkers = 2\n",
+         [ports]\nmin = 50000\nmax = 50199\n[sessions]\nmax = 32\n[runtime]\nworkers = 2\n",
     )
     .unwrap();
     let mut c = Control::new(Relay::start(&config).unwrap(), config.interfaces.clone());
@@ -563,7 +563,7 @@ fn native_requests_and_pcm_frames_never_panic() {
     logging::init();
     let config = Config::from_toml(
         "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"\n\
-         [ports]\nmin = 41400\nmax = 41599\n[sessions]\nmax = 32\n[runtime]\nworkers = 1\n",
+         [ports]\nmin = 50400\nmax = 50599\n[sessions]\nmax = 32\n[runtime]\nworkers = 1\n",
     )
     .unwrap();
     let mut c = Control::new(Relay::start(&config).unwrap(), config.interfaces.clone());
@@ -673,7 +673,7 @@ fn media_workers_never_panic() {
     logging::init();
     let config = Config::from_toml(
         "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"\n\
-         [ports]\nmin = 41200\nmax = 41263\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n",
+         [ports]\nmin = 50200\nmax = 50263\n[sessions]\nmax = 8\n[runtime]\nworkers = 1\n",
     )
     .unwrap();
     let mut ctl = Control::new(Relay::start(&config).unwrap(), config.interfaces.clone());

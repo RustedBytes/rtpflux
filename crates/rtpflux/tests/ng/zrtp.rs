@@ -45,7 +45,7 @@ fn no_reply(s: &UdpSocket) -> bool {
 
 #[test]
 fn a_plain_call_passes_zrtp_and_its_hash_through() {
-    let srv = server(50_000);
+    let srv = server(23_100);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_b = exchange_sdp(
@@ -93,7 +93,7 @@ fn a_plain_call_passes_zrtp_and_its_hash_through() {
 
 #[test]
 fn a_call_with_relay_terminated_srtp_drops_zrtp_and_its_hash() {
-    let srv = server(50_200);
+    let srv = server(23_200);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     // A offers SDES-SRTP, B gets plain RTP: the relay decrypts and

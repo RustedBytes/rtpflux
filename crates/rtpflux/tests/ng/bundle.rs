@@ -14,7 +14,7 @@ use std::time::Duration;
 /// SSRC) between the shared port and the answerer's two.
 #[test]
 fn bundle_offerer_to_unbundled_answerer() {
-    let srv = server(47_400);
+    let srv = server(21_800);
     let client = endpoint();
     let (a, b_audio) = (endpoint(), endpoint());
     // B's video RTCP port (RTP + 1) is held from the start: bound later, a
@@ -154,7 +154,7 @@ fn bundled_media(
 /// tag.
 #[test]
 fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
-    let srv = server(47_500);
+    let srv = server(21_900);
     let client = endpoint();
     let (a, b_audio) = (endpoint(), endpoint());
     // B's video RTCP port (RTP + 1) is held from the start: bound later, a
@@ -244,7 +244,7 @@ fn the_unbundled_answerer_re_invites_a_bundled_offerer() {
 fn bundled_sdes_sections_keep_their_keys() {
     use rtpflux_core::sdp::read_media;
     use rtpflux_srtp::{MasterKey, Protect, Suite, Unprotect};
-    let srv = server(47_600);
+    let srv = server(22_000);
     let client = endpoint();
     let (a, b_audio, b_video) = (endpoint(), endpoint(), endpoint());
     let (key_audio, key_video) = (

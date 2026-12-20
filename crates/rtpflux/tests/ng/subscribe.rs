@@ -118,7 +118,7 @@ fn siprec_labels(reply: Value<'_>, offer: &str) {
 
 #[test]
 fn a_recorder_gets_both_parties() {
-    let srv = server(53_900);
+    let srv = server(25_400);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let trust: &[&[u8]] = &[b"trust-address"];
@@ -217,7 +217,7 @@ fn a_recorder_gets_both_parties() {
 
 #[test]
 fn one_party_and_the_call_ending() {
-    let srv = server(56_000);
+    let srv = server(26_700);
     let client = endpoint();
     let (a, b, r) = (endpoint(), endpoint(), endpoint());
     let trust: &[&[u8]] = &[b"trust-address"];
@@ -290,7 +290,7 @@ fn one_party_and_the_call_ending() {
 /// subscriber to its tag receives its media.
 #[test]
 fn a_published_stream_is_subscribed_to() {
-    let srv = server(56_600);
+    let srv = server(27_100);
     let client = endpoint();
     let (p, r) = (endpoint(), endpoint());
     let offer = format!(
@@ -375,7 +375,7 @@ fn a_published_stream_is_subscribed_to() {
 #[test]
 fn an_srtp_publisher_reaches_a_plain_subscriber() {
     use rtpflux_srtp::{MasterKey, Protect, Suite};
-    let srv = server(56_700);
+    let srv = server(27_200);
     let client = endpoint();
     let (p, r) = (endpoint(), endpoint());
     let offer = format!(
@@ -447,7 +447,7 @@ fn an_srtp_publisher_reaches_a_plain_subscriber() {
 #[test]
 fn an_srtp_subscriber_gets_encrypted_copies() {
     use rtpflux_srtp::Unprotect;
-    let srv = server(56_800);
+    let srv = server(27_300);
     let client = endpoint();
     let (a, b, r) = (endpoint(), endpoint(), endpoint());
     let (ra, _) = setup(&client, srv.addr, &a, &b);
@@ -555,7 +555,7 @@ fn subscribe_to_bob(
 /// dialog's parties; `list` lists it.
 #[test]
 fn query_and_list_show_subscriptions() {
-    let srv = server(56_900);
+    let srv = server(27_400);
     let client = endpoint();
     let (a, b, r) = (endpoint(), endpoint(), endpoint());
     let rb = subscribe_to_bob(&client, srv.addr, (&a, &b), &r);
@@ -680,7 +680,7 @@ fn a_dtls_subscriber_gets_copies_after_the_handshake() {
     use rtpflux::dtls::{Association, Identity};
     use rtpflux_core::dtls::{Fingerprint, Role};
     use rtpflux_srtp::Unprotect;
-    let srv = server(57_100);
+    let srv = server(27_500);
     let client = endpoint();
     let (a, b, viewer) = (endpoint(), endpoint(), endpoint());
     let (ra, _) = setup(&client, srv.addr, &a, &b);

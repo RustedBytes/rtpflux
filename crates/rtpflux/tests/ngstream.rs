@@ -49,7 +49,7 @@ fn read_n(s: &mut TcpStream, n: usize) -> Vec<u8> {
 
 #[test]
 fn ng_over_tcp() {
-    let d = daemon(53_400);
+    let d = daemon(45_100);
     let mut s = connect(d.stream_addrs()[0]);
     // Two messages in one write.
     s.write_all(b"a1 d7:command4:pingea2 d7:command4:pinge")
@@ -119,7 +119,7 @@ fn post(path: &str, ct: &str, body: &str) -> String {
 
 #[test]
 fn ng_over_http() {
-    let d = daemon(53_500);
+    let d = daemon(45_200);
     let at = d.stream_addrs()[1];
     let ng = "application/x-rtpengine-ng";
     assert_eq!(
@@ -212,7 +212,7 @@ fn ws(at: SocketAddr, protocol: &str) -> (TcpStream, String) {
 
 #[test]
 fn ng_over_websocket() {
-    let d = daemon(53_600);
+    let d = daemon(45_300);
     let at = d.stream_addrs()[1];
     let (mut s, head) = ws(at, "chat, ng.rtpengine.com");
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");

@@ -158,7 +158,7 @@ fn code(e: &rtpflux_client::ClientError) -> &str {
 #[allow(clippy::too_many_lines)] // One softswitch's session, step by step.
 fn a_softswitch_manages_two_legs() {
     let dir = temp_dir("legs");
-    let (daemon, sock) = relay(&dir, 50_300, 2);
+    let (daemon, sock) = relay(&dir, 43_400, 2);
     let mut api = Client::connect(&sock).unwrap();
     let hello = api.call("hello", Value::Null).unwrap();
     assert_eq!(hello["versions"], json!([1]));
@@ -413,7 +413,7 @@ fn a_softswitch_manages_two_legs() {
 #[test]
 fn requests_are_idempotent_leased_and_limited() {
     let dir = temp_dir("limits");
-    let (daemon, sock) = relay(&dir, 50_500, 1);
+    let (daemon, sock) = relay(&dir, 43_500, 1);
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({"types": ["endpoint.destroyed"]}))
         .unwrap();
@@ -504,7 +504,7 @@ fn requests_are_idempotent_leased_and_limited() {
 fn endpoints_survive_a_restart() {
     let dir = temp_dir("restart");
     let state = format!("state_file = \"{}\"", dir.join("state.json").display());
-    let (daemon, sock) = relay_with(&dir, 50_700, 1, &state);
+    let (daemon, sock) = relay_with(&dir, 43_600, 1, &state);
     let mut api = Client::connect(&sock).unwrap();
     let (caller, ivr) = (endpoint(), endpoint());
     let inbound = api
@@ -535,7 +535,7 @@ fn endpoints_survive_a_restart() {
     drop(api);
     daemon.stop();
 
-    let (daemon, sock) = relay_with(&dir, 50_700, 1, &state);
+    let (daemon, sock) = relay_with(&dir, 43_600, 1, &state);
     let mut api = Client::connect(&sock).unwrap();
     let list = api.call("endpoint.list", Value::Null).unwrap();
     let eps = list["endpoints"].as_array().unwrap();
@@ -623,7 +623,7 @@ fn tone16(at: usize) -> Vec<i16> {
 #[allow(clippy::too_many_lines)] // A service's session, step by step.
 fn audio_streams_to_and_from_a_service() {
     let dir = temp_dir("pcm");
-    let (daemon, sock) = relay(&dir, 50_900, 1);
+    let (daemon, sock) = relay(&dir, 43_700, 1);
     let service = std::os::unix::net::UnixListener::bind(dir.join("bot.sock")).unwrap();
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({})).unwrap();
@@ -797,7 +797,7 @@ fn heard(s: &UdpSocket, ms: u64) -> (u64, usize) {
 #[allow(clippy::too_many_lines)] // A conference, step by step.
 fn a_mixer_mixes_everyone_but_oneself() {
     let dir = temp_dir("mixer");
-    let (daemon, sock) = relay(&dir, 51_300, 2);
+    let (daemon, sock) = relay(&dir, 43_800, 2);
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({"types": ["mixer.speaker"]}))
         .unwrap();
@@ -905,7 +905,7 @@ fn sdp_g722(s: &UdpSocket) -> String {
 #[test]
 fn a_mixer_mixes_wideband_and_narrowband() {
     let dir = temp_dir("mixer-wb");
-    let (daemon, sock) = relay(&dir, 51_500, 1);
+    let (daemon, sock) = relay(&dir, 43_900, 1);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"].clone();
     let (wide, narrow) = (endpoint(), endpoint());
@@ -974,7 +974,7 @@ fn a_mixer_mixes_wideband_and_narrowband() {
 fn tcp_connections_authenticate() {
     use std::io::{Read, Write};
     let dir = temp_dir("tcp");
-    let (daemon, _) = relay(&dir, 51_700, 1);
+    let (daemon, _) = relay(&dir, 44_000, 1);
     let addr = daemon.native_addrs()[0];
     let refused = Client::connect_tcp(addr, "wrong-token-wrong").unwrap_err();
     assert_eq!(code(&refused), "unauthorized");
@@ -1025,7 +1025,7 @@ fn a_worker_failure_is_reported() {
     let rec = dir.join("rec");
     std::fs::create_dir_all(&rec).unwrap();
     let extra = format!("[recording]\ndir = \"{}\"", rec.display());
-    let (daemon, sock) = relay_with(&dir, 52_500, 1, &extra);
+    let (daemon, sock) = relay_with(&dir, 44_100, 1, &extra);
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({"types": ["recording.failed"]}))
         .unwrap();
@@ -1105,7 +1105,7 @@ fn round(parties: &[UdpSocket], to: &[SocketAddr], talker: usize, seq0: u16) -> 
 #[test]
 fn a_supervisor_listens_whispers_and_barges_in() {
     let dir = temp_dir("supervisor");
-    let (daemon, sock) = relay(&dir, 52_700, 1);
+    let (daemon, sock) = relay(&dir, 44_200, 1);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"].clone();
     // 0 the caller, 1 the agent, 2 the supervisor.
@@ -1172,7 +1172,7 @@ fn a_supervisor_listens_whispers_and_barges_in() {
 #[test]
 fn churn_leaves_nothing_behind() {
     let dir = temp_dir("churn");
-    let (daemon, sock) = relay(&dir, 52_900, 2);
+    let (daemon, sock) = relay(&dir, 44_300, 2);
     let mut api = Client::connect(&sock).unwrap();
     let (caller, answerer) = (endpoint(), endpoint());
     for i in 0..100u32 {
@@ -1259,7 +1259,7 @@ fn inventory_and_recovery_report() {
         dir.join("state.json").display(),
         rec.display()
     );
-    let (daemon, sock) = relay_with(&dir, 53_100, 1, &extra);
+    let (daemon, sock) = relay_with(&dir, 44_400, 1, &extra);
     let mut api = Client::connect(&sock).unwrap();
     let boot1 = api.call("hello", Value::Null).unwrap()["boot_id"].clone();
     let parties: Vec<UdpSocket> = (0..5).map(|_| endpoint()).collect();
@@ -1356,7 +1356,7 @@ fn inventory_and_recovery_report() {
     daemon.stop();
 
     // Restarted.
-    let (daemon, sock) = relay_with(&dir, 53_100, 1, &extra);
+    let (daemon, sock) = relay_with(&dir, 44_400, 1, &extra);
     let mut api = Client::connect(&sock).unwrap();
     let report = api.call("recovery.report", Value::Null).unwrap();
     assert_eq!(report["previous_boot_id"], boot1);
@@ -1393,7 +1393,7 @@ fn inventory_and_recovery_report() {
 #[allow(clippy::too_many_lines)] // Two legs, four renegotiations.
 fn renegotiation_both_ways_and_topology_cas() {
     let dir = temp_dir("reneg");
-    let (daemon, sock) = relay(&dir, 53_500, 2);
+    let (daemon, sock) = relay(&dir, 44_500, 2);
     let mut api = Client::connect(&sock).unwrap();
     let (caller, ivr) = (endpoint(), endpoint());
     let a = api
@@ -1546,7 +1546,7 @@ fn events_of(api: &mut Client, wait: Duration) -> Vec<(String, String, String)> 
 #[test]
 fn events_resume_from_a_cursor() {
     let dir = temp_dir("resume");
-    let (daemon, sock) = relay(&dir, 53_700, 1);
+    let (daemon, sock) = relay(&dir, 44_600, 1);
     let mut api = Client::connect(&sock).unwrap();
     let c0 = api.call("events.subscribe", json!({})).unwrap()["cursor"].clone();
     let (p1, p2) = (endpoint(), endpoint());
@@ -1634,8 +1634,8 @@ fn an_overflowing_subscriber_resumes_without_loss() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 53900
-        max = 53963
+        min = 44700
+        max = 44763
         [sessions]
         max = 12
         [runtime]
@@ -1733,7 +1733,7 @@ fn an_overflowing_subscriber_resumes_without_loss() {
 fn fragmented_and_oversized_frames() {
     use std::io::{Read, Write};
     let dir = temp_dir("framing");
-    let (daemon, sock) = relay(&dir, 63_300, 1);
+    let (daemon, sock) = relay(&dir, 45_000, 1);
     let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
     s.set_read_timeout(Some(WAIT)).unwrap();
     let body = br#"{"v":1,"op":"hello","operation_id":"frag"}"#;
@@ -1798,7 +1798,7 @@ fn until_metric(daemon: &Daemon, line: &str) {
 #[test]
 fn endpoints_bind_only_the_side_their_peer_reaches() {
     let dir = temp_dir("sockets");
-    let (daemon, sock) = relay_with(&dir, 54_300, 1, "[metrics]\nlisten = [\"127.0.0.1:0\"]");
+    let (daemon, sock) = relay_with(&dir, 44_900, 1, "[metrics]\nlisten = [\"127.0.0.1:0\"]");
     let mut api = Client::connect(&sock).unwrap();
     let (caller, callee) = (endpoint(), endpoint());
     // One from the caller's offer, one from the relay's offer.

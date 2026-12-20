@@ -1557,7 +1557,7 @@ mod cache_tests {
 
     #[test]
     fn replies_are_cached_within_bounds() {
-        let mut c = control(43_100);
+        let mut c = control(38_700);
         let ping = |cookie: &str| format!("{cookie} d7:command4:pinge");
         assert!(c.handle(ping("a").as_bytes()).is_some());
         assert!(c.handle(ping("a").as_bytes()).is_some());
@@ -1580,7 +1580,7 @@ mod cache_tests {
     /// same request again is a retransmission.
     #[test]
     fn a_reused_cookie_with_another_request_runs_it() {
-        let mut c = control(43_700);
+        let mut c = control(39_300);
         let ping = c.handle(b"same d7:command4:pinge").unwrap().to_vec();
         let list = c.handle(b"same d7:command4:liste").unwrap().to_vec();
         assert_ne!(ping, list);
@@ -1595,7 +1595,7 @@ mod cache_tests {
     /// retransmission from one of them is answered from the cache.
     #[test]
     fn the_cache_is_per_sender() {
-        let mut c = control(43_200);
+        let mut c = control(38_800);
         let (a, b) = (
             Some("192.0.2.1:5060".parse().unwrap()),
             Some("192.0.2.2:5060".parse().unwrap()),
@@ -1674,7 +1674,7 @@ mod limits_tests {
 
     #[test]
     fn sessions_max_refuses_new_dialogs_only() {
-        let mut c = control(43_300, 2);
+        let mut c = control(38_900, 2);
         assert!(offer(&mut c, "a", "t", &sdp("127.0.0.1"), &[]).contains("6:result2:ok"));
         assert!(offer(&mut c, "b", "t", &sdp("127.0.0.1"), &[]).contains("6:result2:ok"));
         let third = offer(&mut c, "c", "t", &sdp("127.0.0.1"), &[]);
@@ -1688,7 +1688,7 @@ mod limits_tests {
 
     #[test]
     fn one_direction_name_is_both_sides() {
-        let mut c = control(43_400, 10);
+        let mut c = control(39_000, 10);
         let r = offer(&mut c, "d", "t", &sdp("127.0.0.1"), &["core"]);
         assert!(r.contains("c=IN IP4 127.0.0.2"), "{r}");
         let key = (b"d".to_vec(), b"t".to_vec());
@@ -1701,7 +1701,7 @@ mod limits_tests {
 
     #[test]
     fn a_call_across_interfaces_hides_the_origin() {
-        let mut c = control(43_800, 10);
+        let mut c = control(39_400, 10);
         let sdp = "v=0\r\no=- 1 1 IN IP4 10.9.8.7\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 4000 RTP/AVP 0\r\n";
         let across = offer(&mut c, "x", "t", sdp, &["pub", "core"]);
         assert!(across.contains("o=- 1 1 IN IP4 127.0.0.2"), "{across}");
@@ -1713,7 +1713,7 @@ mod limits_tests {
 
     #[test]
     fn the_peer_must_be_of_the_interface_family() {
-        let mut c = control(43_500, 10);
+        let mut c = control(39_100, 10);
         let r = offer(&mut c, "f", "t", &sdp("2001:db8::1"), &[]);
         assert!(
             r.contains("an IPv6 address, but interface pub has no IPv6 address"),
@@ -1724,7 +1724,7 @@ mod limits_tests {
 
     #[test]
     fn bodies_that_are_not_sdp_are_refused() {
-        let mut c = control(43_600, 10);
+        let mut c = control(39_200, 10);
         let r = offer(&mut c, "g", "t", "hello", &[]);
         assert!(r.contains("not an SDP body"), "{r}");
         let r = offer(&mut c, "h", "t", "v=0\r\nm=audio 4000 RTP/AVP 0\r\n", &[]);

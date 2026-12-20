@@ -8,12 +8,12 @@ use std::time::Duration;
 
 #[test]
 fn calls_relay_with_io_uring() {
-    calls_relay(43_000, "io_uring");
+    calls_relay(20_200, "io_uring");
 }
 
 #[test]
 fn calls_relay_with_recvmmsg() {
-    calls_relay(43_200, "recvmmsg");
+    calls_relay(20_300, "recvmmsg");
 }
 
 fn calls_relay(port: u16, receive: &str) {

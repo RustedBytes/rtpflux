@@ -129,14 +129,14 @@ fn a_crash_at_each_boundary_leaves_one_endpoint_or_an_explicit_unknown() {
         let (x, key) = (format!("call-{point}/a"), format!("k-{point}"));
         // The relay dies in the middle of it: the client loses the reply.
         {
-            let (mut relay, mut c) = start(&dir, 61_100, Some(point));
+            let (mut relay, mut c) = start(&dir, 33_400, Some(point));
             let e = create(&mut c, &key, &x, first).unwrap_err();
             assert!(matches!(e, ClientError::Io(_)), "{point}: {e}");
             let status = relay.0.wait().unwrap();
             assert!(!status.success(), "{point}: killed");
         }
         // Restarted: the same request again.
-        let (_relay, mut c) = start(&dir, 61_100, None);
+        let (_relay, mut c) = start(&dir, 33_400, None);
         let retry = create(&mut c, &key, &x, first);
         let op = c
             .call("operation.query", json!({"idempotency_key": key}))
@@ -181,7 +181,7 @@ fn a_crash_at_each_boundary_leaves_one_endpoint_or_an_explicit_unknown() {
 fn keys_and_external_ids_are_durable() {
     let dir = temp_dir("durable");
     let first = now_ms();
-    let (relay, mut c) = start(&dir, 61_300, None);
+    let (relay, mut c) = start(&dir, 33_500, None);
     let a = create(&mut c, "k1", "ext-1", first).unwrap();
     let again = create(&mut c, "k1", "ext-1", first).unwrap();
     assert_eq!(again["endpoint_id"], a["endpoint_id"]);
@@ -204,7 +204,7 @@ fn keys_and_external_ids_are_durable() {
     )
     .unwrap();
     drop((relay, c));
-    let (_relay, mut c) = start(&dir, 61_300, None);
+    let (_relay, mut c) = start(&dir, 33_500, None);
     let replay = create(&mut c, "k1", "ext-1", first).unwrap();
     assert_eq!(replay["endpoint_id"], a["endpoint_id"], "the first outcome");
     let gone = c
@@ -244,7 +244,7 @@ fn keys_and_external_ids_are_durable() {
 fn a_half_made_bridge_is_compensated() {
     use std::net::UdpSocket;
     let dir = temp_dir("half");
-    let (_relay, mut c) = start(&dir, 61_500, Some("connect_half"));
+    let (_relay, mut c) = start(&dir, 33_600, Some("connect_half"));
     let party = || {
         let s = UdpSocket::bind("127.0.0.1:0").unwrap();
         s.set_read_timeout(Some(Duration::from_millis(300)))
@@ -331,7 +331,7 @@ fn a_half_made_bridge_is_compensated() {
 #[test]
 fn a_slow_disk_times_out_durable_replies_only() {
     let dir = temp_dir("slow");
-    let (_relay, mut api) = start(&dir, 61_700, Some("slow_sync"));
+    let (_relay, mut api) = start(&dir, 33_700, Some("slow_sync"));
     let sock = dir.join("api.sock");
     let reader = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(500));

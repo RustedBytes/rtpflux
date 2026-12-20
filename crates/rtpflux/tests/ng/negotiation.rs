@@ -41,7 +41,7 @@ fn send(
 /// are refused; values rtpflux does not act on are warned about.
 #[test]
 fn sdes_options_choose_the_suite() {
-    let srv = server(54_400);
+    let srv = server(25_700);
     let client = endpoint();
     let plain = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n");
     let suite = |sdp: &str| {
@@ -126,7 +126,7 @@ fn sdes_options_choose_the_suite() {
 fn dtls_options_set_the_relays_role() {
     use rtpflux::dtls::{Association, Identity};
     use rtpflux_core::dtls::{Fingerprint, Role};
-    let srv = server(54_600);
+    let srv = server(25_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let peer = Identity::generate().unwrap();
@@ -207,7 +207,7 @@ fn dtls_options_set_the_relays_role() {
 /// answers `active` (and starts the handshake), instead of `passive`.
 #[test]
 fn dtls_active_answers_an_actpass_offerer() {
-    let srv = server(54_700);
+    let srv = server(25_900);
     let client = endpoint();
     let offer_sdp = format!(
         "{HEAD}m=audio 4000 UDP/TLS/RTP/SAVP 0\r\na=setup:actpass\r\n\
@@ -251,7 +251,7 @@ fn rtcp_rr(ssrc: u8) -> Vec<u8> {
 /// offerer is answered; an unknown value is refused.
 #[test]
 fn rtcp_mux_options() {
-    let srv = server(54_800);
+    let srv = server(26_000);
     let client = endpoint();
     let a = endpoint();
     let (b, b_rtcp) = rtp_rtcp_pair();
@@ -338,7 +338,7 @@ fn rtcp_mux_options() {
 fn sdes_offers_every_suite_and_follows_the_answer() {
     use rtpflux_core::sdp::{MAX_MEDIA, Media, read_media};
     use rtpflux_srtp::{Protect, Unprotect};
-    let srv = server(55_700);
+    let srv = server(26_500);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     let plain = format!(
@@ -427,7 +427,7 @@ fn sdes_offers_every_suite_and_follows_the_answer() {
 /// `no-` and `only-` choose among the offerer's own `a=crypto` lines.
 #[test]
 fn sdes_options_choose_among_the_offerers_lines() {
-    let srv = server(55_800);
+    let srv = server(26_600);
     let client = endpoint();
     // `no-` of A's first line: its second is used (answered with its tag).
     let key80 = "MjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5P";
@@ -484,7 +484,7 @@ fn sdes_options_choose_among_the_offerers_lines() {
 fn sdes_unencrypted_srtp_on_request() {
     use rtpflux_core::sdp::{MAX_MEDIA, Media, read_media};
     use rtpflux_srtp::{Protect, Unprotect};
-    let srv = server(59_600);
+    let srv = server(29_100);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     let plain = format!(
@@ -589,7 +589,7 @@ fn sdes_unencrypted_srtp_on_request() {
 /// unusable: an answer with only such a line is refused.
 #[test]
 fn sdes_session_parameters_stay_unusable_by_default() {
-    let srv = server(59_700);
+    let srv = server(29_200);
     let client = endpoint();
     let plain = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n");
     let (r, to_b, _) = send(

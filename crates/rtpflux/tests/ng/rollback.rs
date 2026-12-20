@@ -91,7 +91,7 @@ fn ports(sdp: &[u8]) -> Vec<SocketAddr> {
 #[test]
 #[allow(clippy::too_many_lines)] // One call, step by step.
 fn a_reoffer_is_rolled_back() {
-    let srv = server(64_600);
+    let srv = server(32_000);
     let client = endpoint();
     let (a1, a2, b1, b2) = (endpoint(), endpoint(), endpoint(), endpoint());
     let a_new = endpoint();
@@ -191,7 +191,7 @@ fn a_reoffer_is_rolled_back() {
 /// names the dialog either way round and puts it back under the offerer.
 #[test]
 fn a_reoffer_by_the_answerer_is_rolled_back() {
-    let srv = server(64_800);
+    let srv = server(32_100);
     let client = endpoint();
     let (a1, a2, b1, b2, b_new) = (endpoint(), endpoint(), endpoint(), endpoint(), endpoint());
     for s in [&a1, &a2, &b1, &b2, &b_new] {

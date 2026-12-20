@@ -201,7 +201,7 @@ fn pcm_frame(r: &mut std::os::unix::net::UnixStream) -> Option<(u8, u64)> {
 #[allow(clippy::too_many_lines)] // One conference, its controls one by one.
 fn composition_and_controls() {
     let dir = temp_dir("compose");
-    let (daemon, sock) = relay(&dir, 61_900);
+    let (daemon, sock) = relay(&dir, 32_400);
     let service = std::os::unix::net::UnixListener::bind(dir.join("asr.sock")).unwrap();
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({"types": ["stream.ended"]}))
@@ -317,7 +317,7 @@ fn composition_and_controls() {
 #[test]
 fn attach_detach_and_a_restart() {
     let dir = temp_dir("restart");
-    let (daemon, sock) = relay(&dir, 60_100);
+    let (daemon, sock) = relay(&dir, 32_300);
     let mut api = Client::connect(&sock).unwrap();
     let (a, b, c) = (party(&mut api, 0), party(&mut api, 8), party(&mut api, 0));
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"].clone();
@@ -364,7 +364,7 @@ fn attach_detach_and_a_restart() {
     drop(api);
     daemon.stop();
 
-    let (daemon, sock) = relay(&dir, 60_100);
+    let (daemon, sock) = relay(&dir, 32_300);
     let mut api = Client::connect(&sock).unwrap();
     let report = api.call("recovery.report", Value::Null).unwrap();
     assert_eq!(report["restored_mixers"], json!([mixer]), "{report}");

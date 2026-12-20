@@ -116,7 +116,7 @@ fn arrive(from: &UdpSocket, at: u16, to: &UdpSocket, pt: u8) -> usize {
 #[allow(clippy::many_single_char_names)] // Endpoints a, b, c, v, z.
 fn sections_are_bridged_by_media_type() {
     let dir = temp_dir("types");
-    let (daemon, sock) = relay(&dir, 64_700);
+    let (daemon, sock) = relay(&dir, 32_200);
     let mut api = Client::connect(&sock).unwrap();
     let (a_audio, c_audio) = (socket(), socket());
     let (a, a_ports) = endpoint(&mut api, &[audio(port(&a_audio))]);

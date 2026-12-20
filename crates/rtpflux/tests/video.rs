@@ -197,7 +197,7 @@ fn ssrc_in(answer: &str, mid: &str) -> Option<u32> {
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // One room's story.
 fn a_room_forwards_video() {
     let dir = temp_dir("room");
-    let (daemon, sock) = relay(&dir, 63_700);
+    let (daemon, sock) = relay(&dir, 51_200);
     let mut api = Client::connect(&sock).unwrap();
     api.call(
         "events.subscribe",
@@ -359,7 +359,7 @@ fn a_room_forwards_video() {
     // A restart: the router back with its ids, the slot under its SSRC.
     drop((api, ctl));
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 63_700);
+    let (daemon, sock) = relay(&dir, 51_200);
     let mut ctl = Client::connect(&sock).unwrap();
     let report = ctl.call("recovery.report", Value::Null).unwrap();
     assert!(
@@ -415,8 +415,8 @@ fn tenants_are_kept_apart() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 63800
-        max = 63863
+        min = 51300
+        max = 51363
         [sessions]
         max = 16
         [runtime]
@@ -645,7 +645,7 @@ fn load() {
 #[test]
 fn a_renegotiated_or_destroyed_subscriber() {
     let dir = temp_dir("reneg");
-    let (daemon, sock) = relay(&dir, 64_400);
+    let (daemon, sock) = relay(&dir, 51_500);
     let mut ctl = Client::connect(&sock).unwrap();
     let router = ctl.call("video.router.create", Value::Null).unwrap()["router_id"]
         .as_u64()
@@ -737,7 +737,7 @@ fn a_renegotiated_or_destroyed_subscriber() {
 #[allow(clippy::too_many_lines)] // Each refusal, then a destroy and a reuse.
 fn refusals_and_a_router_destroyed_while_in_use() {
     let dir = temp_dir("edges");
-    let (daemon, sock) = relay(&dir, 64_900);
+    let (daemon, sock) = relay(&dir, 51_600);
     let mut ctl = Client::connect(&sock).unwrap();
     let code = |r: Result<Value, rtpflux_client::ClientError>| {
         r.unwrap_err().code().unwrap_or("none").to_owned()

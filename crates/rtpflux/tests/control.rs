@@ -113,7 +113,7 @@ fn offer(c: &mut Control, call: &[u8]) {
 
 #[test]
 fn bad_requests_get_clear_errors() {
-    let mut c = control(54_000);
+    let mut c = control(32_500);
     assert!(c.handle(b"no-space-here").is_none(), "not ng: no reply");
     assert!(c.handle(b"c i5e").is_none(), "not a dictionary: no reply");
     assert_eq!(
@@ -193,7 +193,7 @@ fn bad_requests_get_clear_errors() {
 
 #[test]
 fn feature_requests_are_checked() {
-    let mut c = control(54_100);
+    let mut c = control(32_600);
     offer(&mut c, b"call");
     let play = |c: &mut Control, pairs: &[(&str, &[u8])]| {
         let mut all = vec![("command", &b"play media"[..]), ("call-id", b"call")];
@@ -279,15 +279,15 @@ fn unusable_state_files_restore_nothing() {
     };
     // Unusable files are kept aside as state.json.bad, for a human.
     let bad = dir.join("state.json.bad");
-    assert_eq!(restore("not json", 54_200), 0);
+    assert_eq!(restore("not json", 32_700), 0);
     assert_eq!(std::fs::read_to_string(&bad).unwrap(), "not json");
     assert!(!state.exists());
     let newer = r#"{"version": 99, "sessions": []}"#;
-    assert_eq!(restore(newer, 54_300), 0);
+    assert_eq!(restore(newer, 32_800), 0);
     assert_eq!(std::fs::read_to_string(&bad).unwrap(), newer);
 
     // A good state file, from a real call.
-    let mut c = control(54_400);
+    let mut c = control(32_900);
     c.set_state_file(Some(state.clone()));
     offer(&mut c, b"saved");
     c.save();
@@ -298,7 +298,7 @@ fn unusable_state_files_restore_nothing() {
     let mut broken = saved["sessions"][0].clone();
     broken["call_id"] = "not hex".into();
     saved["sessions"].as_array_mut().unwrap().push(broken);
-    assert_eq!(restore(&saved.to_string(), 54_400), 1);
+    assert_eq!(restore(&saved.to_string(), 32_900), 1);
     // A port taken meanwhile: that call cannot come back.
     let port = saved["sessions"][0]["media"][0]["port_a"].as_u64().unwrap();
     // (The relay just dropped may still be closing its sockets.)
@@ -310,9 +310,9 @@ fn unusable_state_files_restore_nothing() {
                 .ok()
         })
         .expect("the port is released");
-    assert_eq!(restore(&good, 54_400), 0);
+    assert_eq!(restore(&good, 32_900), 0);
     // Saving into a directory that does not exist is reported, not fatal.
-    let mut c = control(54_500);
+    let mut c = control(33_000);
     c.set_state_file(Some(dir.join("missing").join("state.json")));
     offer(&mut c, b"unsaved");
     c.save();
@@ -386,31 +386,31 @@ fn calls_come_back_from_redis_and_the_newer_snapshot_wins() {
     let file = dir.join("state.json");
 
     // Redis only: a call saved there comes back on a host without a file.
-    let mut c = control(54_600);
+    let mut c = control(33_100);
     c.set_state_redis(Some(writer()));
     offer(&mut c, b"in-redis");
     c.save();
     drop(c); // the writer writes the last snapshot before it goes
     assert!(data.lock().unwrap().contains_key(&b"rtpflux:state"[..]));
-    let mut c = control(54_600);
+    let mut c = control(33_100);
     c.set_state_redis(Some(writer()));
     assert_eq!(c.restore(), 1);
     drop(c);
 
     // Both: an older file (the call in Redis is newer) loses to Redis…
-    let mut c = control(54_700);
+    let mut c = control(33_200);
     c.set_state_file(Some(file.clone()));
     offer(&mut c, b"file-a");
     offer(&mut c, b"file-b");
     c.save();
     drop(c);
     std::thread::sleep(std::time::Duration::from_millis(5));
-    let mut c = control(54_800);
+    let mut c = control(33_300);
     c.set_state_redis(Some(writer()));
     offer(&mut c, b"newer-in-redis");
     c.save();
     drop(c);
-    let mut c = control(54_800);
+    let mut c = control(33_300);
     c.set_state_file(Some(file.clone()));
     c.set_state_redis(Some(writer()));
     assert_eq!(c.restore(), 1, "Redis' one call, not the file's two");
@@ -429,7 +429,7 @@ fn calls_come_back_from_redis_and_the_newer_snapshot_wins() {
         .unwrap()
         .port();
     let gone = rtpflux::redis::Target::parse(&format!("redis://127.0.0.1:{port}"), "k").unwrap();
-    let mut c = control(54_800);
+    let mut c = control(33_300);
     c.set_state_file(Some(file.clone()));
     c.set_state_redis(Some(rtpflux::redis::Writer::spawn(gone).unwrap()));
     assert_eq!(c.restore(), 1);

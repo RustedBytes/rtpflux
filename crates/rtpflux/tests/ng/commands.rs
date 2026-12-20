@@ -29,7 +29,7 @@ fn announcement(a: &UdpSocket, b: &UdpSocket, for_b: std::net::SocketAddr) -> Ve
 
 #[test]
 fn play_media_from_a_blob_clipped() {
-    let srv = server(56_200);
+    let srv = server(26_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (_, _, _, for_b) = codec_call(&client, srv.addr, b"play-2", (&a, &b), ("0", "0"), &[]);
@@ -64,7 +64,7 @@ fn play_media_from_a_blob_clipped() {
 
 #[test]
 fn repeat_duration_cuts_the_repetitions() {
-    let srv = server(56_300);
+    let srv = server(26_900);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (_, _, _, for_b) = codec_call(&client, srv.addr, b"play-3", (&a, &b), ("0", "0"), &[]);
@@ -110,7 +110,7 @@ fn repeat_duration_cuts_the_repetitions() {
 
 #[test]
 fn delete_with_a_delay() {
-    let srv = server(56_400);
+    let srv = server(27_000);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (_, _, for_a, _) = codec_call(&client, srv.addr, b"del-1", (&a, &b), ("0", "0"), &[]);
@@ -156,7 +156,7 @@ fn delete_with_a_delay() {
 /// the same Call-ID and tags meanwhile.
 #[test]
 fn a_delayed_delete_spares_a_dialog_made_again() {
-    let srv = server(51_100);
+    let srv = server(23_800);
     let client = endpoint();
     let (alice, bob) = (endpoint(), endpoint());
     codec_call(&client, srv.addr, b"del-2", (&alice, &bob), ("0", "0"), &[]);

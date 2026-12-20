@@ -143,7 +143,7 @@ fn opts() -> Value {
 #[allow(clippy::too_many_lines)] // One leg's story: offer, bridge, hold, restart.
 fn video_offers_origins_and_local_sdp() {
     let dir = temp_dir("all");
-    let (daemon, sock) = relay(&dir, 63_900);
+    let (daemon, sock) = relay(&dir, 45_400);
     let mut api = Client::connect(&sock).unwrap();
 
     // R1.4: limits refused, nothing made.
@@ -292,7 +292,7 @@ fn video_offers_origins_and_local_sdp() {
     // R2.4: after a restart, the next SDP's version is one higher.
     drop(api);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 63_900);
+    let (daemon, sock) = relay(&dir, 45_400);
     let mut api = Client::connect(&sock).unwrap();
     let next = api
         .call(
@@ -314,7 +314,7 @@ fn video_offers_origins_and_local_sdp() {
 #[test]
 fn an_unanswered_offer_says_so() {
     let dir = temp_dir("unanswered");
-    let (daemon, sock) = relay(&dir, 64_100);
+    let (daemon, sock) = relay(&dir, 45_500);
     let mut api = Client::connect(&sock).unwrap();
     let a = api
         .call("endpoint.create", json!({"codecs": ["PCMU"]}))
@@ -386,7 +386,7 @@ fn an_unanswered_offer_says_so() {
 #[test]
 fn an_aborted_reoffer_keeps_the_sdp_and_moves_the_version_on() {
     let dir = temp_dir("abort");
-    let (daemon, sock) = relay(&dir, 64_200);
+    let (daemon, sock) = relay(&dir, 45_600);
     let mut api = Client::connect(&sock).unwrap();
     let a = api
         .call("endpoint.create", json!({"codecs": ["PCMU"]}))
@@ -442,7 +442,7 @@ fn an_aborted_reoffer_keeps_the_sdp_and_moves_the_version_on() {
 
     drop(api);
     daemon.stop();
-    let (daemon, sock) = relay(&dir, 64_200);
+    let (daemon, sock) = relay(&dir, 45_600);
     let mut api = Client::connect(&sock).unwrap();
     assert_eq!(local(&mut api), committed, "after a restart");
     let after = api

@@ -191,7 +191,7 @@ fn event(api: &mut Client, name: &str) -> Value {
 #[allow(clippy::too_many_lines)] // Who is heard, as they come and go.
 fn the_mix_a_listener_hears() {
     let dir = temp_dir("who");
-    let (daemon, sock) = relay(&dir, 63_100);
+    let (daemon, sock) = relay(&dir, 43_000);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"]
         .as_u64()
@@ -386,7 +386,7 @@ fn the_mix_a_listener_hears() {
 #[allow(clippy::too_many_lines, clippy::many_single_char_names)] // One recording's life.
 fn pauses_sensitivity_restart_and_keys() {
     let dir = temp_dir("life");
-    let (daemon, sock) = relay(&dir, 63_200);
+    let (daemon, sock) = relay(&dir, 43_100);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"]
         .as_u64()
@@ -494,7 +494,7 @@ fn pauses_sensitivity_restart_and_keys() {
     // The mixer records until the stop is done: on a loaded machine, a
     // while after `wall_ms`.
     let wall_stopped_ms = u64::try_from(began.elapsed().as_millis()).unwrap();
-    let (daemon, sock) = relay(&dir, 63_200);
+    let (daemon, sock) = relay(&dir, 43_100);
     let mut api = Client::connect(&sock).unwrap();
     let report = api.call("recovery.report", Value::Null).unwrap();
     assert!(
@@ -564,7 +564,7 @@ fn pauses_sensitivity_restart_and_keys() {
 #[test]
 fn a_track_per_participant() {
     let dir = temp_dir("tracks");
-    let (daemon, sock) = relay(&dir, 63_300);
+    let (daemon, sock) = relay(&dir, 43_200);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"]
         .as_u64()
@@ -672,7 +672,7 @@ fn forget(v: &mut Value) {
 #[test]
 fn a_mixer_not_restored_finishes_its_recording() {
     let dir = temp_dir("gone");
-    let (daemon, sock) = relay(&dir, 63_400);
+    let (daemon, sock) = relay(&dir, 43_300);
     let mut api = Client::connect(&sock).unwrap();
     let mixer = api.call("mixer.create", Value::Null).unwrap()["mixer_id"]
         .as_u64()
@@ -695,7 +695,7 @@ fn a_mixer_not_restored_finishes_its_recording() {
     forget(&mut state);
     std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
 
-    let (daemon, sock) = relay(&dir, 63_400);
+    let (daemon, sock) = relay(&dir, 43_300);
     let mut api = Client::connect(&sock).unwrap();
     let report = api.call("recovery.report", Value::Null).unwrap();
     assert!(

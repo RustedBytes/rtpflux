@@ -40,7 +40,7 @@ fn crypto_lines(sdp: &str) -> Vec<&str> {
 /// back untouched and sets nothing up.
 #[test]
 fn loop_protect_passes_its_own_sdp() {
-    let srv = server(59_800);
+    let srv = server(29_300);
     let client = endpoint();
     let offer = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n");
     let flags = || ("flags", V::L(&[b"loop-protect"]));
@@ -79,7 +79,7 @@ fn loop_protect_passes_its_own_sdp() {
 /// id fixed for the recipient, its version raised only on a change.
 #[test]
 fn origin_full_keeps_the_origin_line() {
-    let srv = server(60_000);
+    let srv = server(29_500);
     let client = endpoint();
     let offer = |cookie: &str, origin: &str, direction: &str| {
         let sdp = format!(
@@ -116,7 +116,7 @@ fn origin_full_keeps_the_origin_line() {
 /// port, and is taken to multiplex even when its answer does not say so.
 #[test]
 fn rtcp_mux_require() {
-    let srv = server(60_200);
+    let srv = server(29_600);
     let client = endpoint();
     let offer = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\na=rtcp:4001\r\na=sendrecv\r\n");
     let (r, to_b) = send(
@@ -150,7 +150,7 @@ fn rtcp_mux_require() {
 /// and `prefer` (SDES over DTLS in an offer with both).
 #[test]
 fn more_sdes_values() {
-    let srv = server(60_400);
+    let srv = server(29_700);
     let client = endpoint();
     let plain = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\na=sendrecv\r\n");
     let offer = |cookie: &str, id: &[u8], sdp: &str, sdes: &'static [&'static [u8]]| {
@@ -229,7 +229,7 @@ fn more_sdes_values() {
 /// `codec: consume`, `ignore` and `accept`.
 #[test]
 fn codec_consume_ignore_accept() {
-    let srv = server(60_600);
+    let srv = server(29_800);
     let client = endpoint();
     let offer = |cookie: &str, id: &[u8], extra: &'static [&'static [u8]]| {
         let sdp =
@@ -277,7 +277,7 @@ fn codec_consume_ignore_accept() {
 /// `DTLS-fingerprint`: the hash of the relay's fingerprint.
 #[test]
 fn dtls_fingerprint_hash() {
-    let srv = server(60_800);
+    let srv = server(29_900);
     let client = endpoint();
     let plain = format!("{HEAD}m=audio 4000 RTP/AVP 0\r\n");
     let (r, out) = send(
@@ -301,7 +301,7 @@ fn dtls_fingerprint_hash() {
 #[test]
 fn media_echo() {
     use std::time::Duration;
-    let srv = server(61_000);
+    let srv = server(30_200);
     let client = endpoint();
     let (alice, bob) = (endpoint(), endpoint());
     let sdp = |s: &UdpSocket| {
@@ -375,7 +375,7 @@ fn opportunistic_srtp() {
     use rtpflux_core::sdp::{MAX_MEDIA, Media, read_media};
     use rtpflux_srtp::{MasterKey, Protect, Unprotect};
     use std::time::Duration;
-    let srv = server(61_200);
+    let srv = server(30_300);
     let client = endpoint();
     let key_a = "MjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5P";
     let key_b = "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CB";
@@ -493,7 +493,7 @@ fn opportunistic_srtp() {
 /// relay takes the active role (by default it is passive).
 #[test]
 fn dtls_reverse_active() {
-    let srv = server(61_800);
+    let srv = server(30_600);
     let client = endpoint();
     let offer = format!(
         "{HEAD}m=audio 4000 UDP/TLS/RTP/SAVP 0\r\na=setup:actpass\r\n\
@@ -532,7 +532,7 @@ fn legacy_osrtp() {
     use rtpflux_core::sdp::{MAX_MEDIA, Media, read_media};
     use rtpflux_srtp::Unprotect;
     use std::time::Duration;
-    let srv = server(62_200);
+    let srv = server(30_800);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
@@ -646,7 +646,7 @@ fn legacy_osrtp() {
 #[allow(clippy::too_many_lines)] // One call per case.
 fn ice_force_relay_and_optional() {
     use std::time::Duration;
-    let srv = server(62_400);
+    let srv = server(30_900);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();

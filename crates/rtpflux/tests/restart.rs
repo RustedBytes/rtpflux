@@ -16,20 +16,43 @@ use std::time::Duration;
 
 const KEY: &str = "4fl6DT4Bi+DWT6MsBt5BOQ7Gda1Jiv7rtpYLOqvm";
 
+/// The tests' state names (a directory, or the file, named
+/// `<name>-<pid>`): each its own block of ports.
+const STATES: &[&str] = &[
+    "rtpflux-restart",
+    "rtpflux-restart-x",
+    "rtpflux-sub-state",
+    "rtpflux-connect",
+    "rtpflux-pending",
+    "rtpflux-alt",
+    "rtpflux-copies",
+    "rtpflux-dtmfsec",
+    "rtpflux-ckpt",
+    "rtpflux-created",
+    "rtpflux-from-offer",
+];
+
 /// A relay keeping its state in `state`, on 64 ports of its own (the
-/// same ones for the same state file, so a restart finds its calls' ports
-/// free while other tests run).
+/// same ones for the same state, so a restart finds its calls' ports free
+/// while other tests run; fixed per test, as a test runner may run each
+/// test in a process of its own).
 fn control(state: &std::path::Path) -> Control {
-    static BLOCKS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
     logging::init();
-    let block = {
-        let mut b = BLOCKS.lock().unwrap();
-        b.iter().position(|p| p == state).unwrap_or_else(|| {
-            b.push(state.to_path_buf());
-            b.len() - 1
+    let name = state
+        .iter()
+        .filter_map(|c| c.to_str())
+        .find_map(|c| {
+            let c = c.strip_suffix(".json").unwrap_or(c);
+            let (name, pid) = c.rsplit_once('-')?;
+            (name.starts_with("rtpflux-") && pid.bytes().all(|b| b.is_ascii_digit()))
+                .then_some(name)
         })
-    };
-    let min = 48_000 + 64 * u16::try_from(block).unwrap();
+        .expect("a state named <name>-<pid>");
+    let block = STATES
+        .iter()
+        .position(|s| *s == name)
+        .expect("the state's name in STATES");
+    let min = 49_000 + 64 * u16::try_from(block).unwrap();
     let toml = format!(
         r#"
         [[interface]]
@@ -468,15 +491,15 @@ fn blocking_recording_and_announcements_survive_a_restart() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A relay on ports 57000-57063 keeping its state in `state`.
+/// A relay on ports 49800-49863 keeping its state in `state`.
 fn control_at(state: &std::path::Path) -> Control {
     let toml = r#"
         [[interface]]
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 57000
-        max = 57063
+        min = 49800
+        max = 49863
         [sessions]
         max = 8
         [runtime]

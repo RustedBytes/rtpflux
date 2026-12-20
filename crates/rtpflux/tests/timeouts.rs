@@ -114,7 +114,7 @@ fn ended(events: &mut Client, id: &Value, wait: Duration) -> Option<String> {
 #[test]
 fn one_sided_endpoints_time_out_and_live_ones_stay() {
     let dir = temp_dir("one-sided");
-    let (daemon, sock) = relay(&dir, 64_960);
+    let (daemon, sock) = relay(&dir, 51_060);
     let mut api = Client::connect(&sock).unwrap();
     let mut events = Client::connect(&sock).unwrap();
     events

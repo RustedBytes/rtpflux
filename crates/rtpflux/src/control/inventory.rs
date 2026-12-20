@@ -453,7 +453,7 @@ mod tests {
     fn finished_recordings_are_bounded() {
         let config = crate::config::Config::from_toml(
             "[[interface]]\nname = \"lo\"\naddress = \"127.0.0.1\"\n\
-             [ports]\nmin = 24700\nmax = 24715\n[sessions]\nmax = 4\n[runtime]\nworkers = 1\n",
+             [ports]\nmin = 37700\nmax = 37715\n[sessions]\nmax = 4\n[runtime]\nworkers = 1\n",
         )
         .unwrap();
         let relay = crate::relay::Relay::start(&config).unwrap();

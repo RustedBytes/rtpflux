@@ -198,7 +198,7 @@ fn set_up(
 /// media flows only once they are valid.
 #[test]
 fn full_ice_on_both_sides() {
-    let srv = server(51_000);
+    let srv = server(23_700);
     let client = endpoint();
     let (mut a, mut b) = (Peer::new(), Peer::new());
     let b_port = b.addr().port();
@@ -232,7 +232,7 @@ fn full_ice_on_both_sides() {
 /// An ICE-lite answerer: the relay controls and nominates.
 #[test]
 fn a_lite_answerer() {
-    let srv = server(52_600);
+    let srv = server(24_800);
     let client = endpoint();
     let (mut a, mut b) = (Peer::new(), Peer::new());
     let b_port = b.addr().port();
@@ -258,7 +258,7 @@ fn a_lite_answerer() {
 /// completes.
 #[test]
 fn ice_restart_on_reoffer() {
-    let srv = server(52_800);
+    let srv = server(24_900);
     let client = endpoint();
     let (mut a, mut b) = (Peer::new(), Peer::new());
     let b_port = b.addr().port();
@@ -330,7 +330,7 @@ fn ice_restart_on_reoffer() {
 /// not. The reply carries the relay's credentials towards the other side.
 #[test]
 fn trickled_candidates() {
-    let srv = server(53_000);
+    let srv = server(25_000);
     let client = endpoint();
     let (a, b, mut late) = (Peer::new(), Peer::new(), Peer::new());
     let (b_port, late_port) = (b.addr().port(), late.addr().port());
@@ -421,7 +421,7 @@ fn trickled_candidates() {
 /// `ICE-lite=forward`: lite towards B only.
 #[test]
 fn ice_lite_towards_one_side() {
-    let srv = server(53_200);
+    let srv = server(25_100);
     let client = endpoint();
     let offer = ice_sdp(5000, "aaaa", "aaaaaaaaaaaaaaaaaaaaaa", "");
     let (r, to_b, _) = call(
@@ -474,7 +474,7 @@ fn ice_lite_towards_one_side() {
 /// keeps its ICE either way.
 #[test]
 fn no_ice_towards_a_phone_bridged_from_webrtc() {
-    let srv = server(58_200);
+    let srv = server(28_300);
     let client = endpoint();
     let webrtc = "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
          m=audio 5000 UDP/TLS/RTP/SAVPF 0\r\na=ice-ufrag:aaaa\r\na=ice-pwd:aaaaaaaaaaaaaaaaaaaaaa\r\n\

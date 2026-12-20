@@ -8,7 +8,7 @@ use std::time::Duration;
 
 #[test]
 fn offer_answer_media_delete() {
-    let srv = server(45_000);
+    let srv = server(20_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
 
@@ -104,7 +104,7 @@ fn offer_answer_media_delete() {
 
 #[test]
 fn errors_are_reported() {
-    let srv = server(45_200);
+    let srv = server(20_900);
     let client = endpoint();
     let (r, reason, _) = call(
         &client,
@@ -142,7 +142,7 @@ fn errors_are_reported() {
 
 #[test]
 fn received_from_overrides_the_sdp_address() {
-    let srv = server(45_400);
+    let srv = server(21_000);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     // A's SDP names a private address; the SIP source is A's real one.
@@ -245,7 +245,7 @@ fn call_with_media(client: &UdpSocket, srv: SocketAddr, call_id: &[u8]) -> Socke
 /// for a call whose media flowed.
 #[test]
 fn list_and_query() {
-    let srv = server(47_200);
+    let srv = server(21_700);
     let client = endpoint();
     let relay_a = call_with_media(&client, srv.addr, b"query-1");
 
@@ -322,7 +322,7 @@ fn listed(client: &UdpSocket, srv: SocketAddr, cookie: &str) -> Vec<String> {
 #[test]
 fn a_long_ring_survives_and_a_silent_call_ends_with_its_dialog() {
     // Media timeout 1 s; an unanswered offer is dropped after 3 s.
-    let srv = server_with(46_400, "timeout = 1\noffer_timeout = 3");
+    let srv = server_with(21_300, "timeout = 1\noffer_timeout = 3");
     let client = endpoint();
     let offer = |cookie: &str, id: &[u8]| {
         let r = request(
@@ -396,7 +396,7 @@ fn sdp_dir(port: u16, dir: &str) -> Vec<u8> {
 #[test]
 fn a_call_on_hold_gets_the_silent_timeout() {
     // Media timeout 1 s; on hold, 4 s.
-    let srv = server_with(57_800, "timeout = 1\nsilent_timeout = 4");
+    let srv = server_with(28_100, "timeout = 1\nsilent_timeout = 4");
     let client = endpoint();
     exchange(&client, srv.addr, "h1", b"held", false, &sdp_for(4000));
     exchange(&client, srv.addr, "h2", b"held", true, &sdp_for(5000));
@@ -443,7 +443,7 @@ fn a_call_on_hold_gets_the_silent_timeout() {
 
 #[test]
 fn final_timeout_ends_a_call_whatever_its_media() {
-    let srv = server_with(58_000, "final_timeout = 1");
+    let srv = server_with(28_200, "final_timeout = 1");
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let pa = a.local_addr().unwrap().port();
@@ -457,7 +457,7 @@ fn final_timeout_ends_a_call_whatever_its_media() {
 
 #[test]
 fn strict_source_for_every_call_from_the_configuration() {
-    let srv = server_with(58_800, "strict_source = true");
+    let srv = server_with(28_600, "strict_source = true");
     let client = endpoint();
     let (a, b, stranger) = (endpoint(), endpoint(), endpoint());
     let pa = a.local_addr().unwrap().port();
@@ -501,7 +501,7 @@ fn strict_source_for_every_call_from_the_configuration() {
 /// without the flag the latched address stays.
 #[test]
 fn media_handover_follows_a_rebinding() {
-    let srv = server(55_200);
+    let srv = server(26_200);
     let client = endpoint();
     let run = |id: &[u8], handover: bool| {
         let (a, b, b2) = (endpoint(), endpoint(), endpoint());
@@ -562,7 +562,7 @@ fn media_handover_follows_a_rebinding() {
 #[allow(clippy::too_many_lines)] // One call per case.
 fn address_family_bridges_ipv4_and_ipv6() {
     let srv = server_on(
-        55_400,
+        26_300,
         "[[interface]]\nname = \"v4\"\naddress = \"127.0.0.1\"\n\
          [[interface]]\nname = \"v6\"\naddress = \"::1\"",
         "",
@@ -675,7 +675,7 @@ fn address_family_bridges_ipv4_and_ipv6() {
 /// only when what the party gets changes).
 #[test]
 fn sdp_edits_and_versions() {
-    let srv = server(55_600);
+    let srv = server(26_400);
     let client = endpoint();
     let sdp = |version: u32, direction: &str| {
         format!(
@@ -744,7 +744,7 @@ fn sdp_edits_and_versions() {
 /// the dialog's own tags delete it; `fatal` makes "nothing" an error.
 #[test]
 fn delete_targets_the_answered_fork() {
-    let srv = server(59_000);
+    let srv = server(28_700);
     let client = endpoint();
     let send = |cookie: &str, pairs: Vec<(&str, V<'_>)>| {
         let (r, out, raw) = call(&client, srv.addr, &request(cookie, &pairs));
@@ -826,7 +826,7 @@ fn delete_targets_the_answered_fork() {
 /// second call ends, A is left alone.
 #[test]
 fn connect_joins_parties_of_two_calls() {
-    for (port, workers) in [(59_200, 1), (59_400, 2)] {
+    for (port, workers) in [(28_900, 1), (29_000, 2)] {
         let srv = server_full(
             port,
             "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"",
@@ -928,9 +928,9 @@ fn connect_again_moves_the_party() {
     // (first port, workers, calls in the order made; `pad` only takes a
     // worker's turn).
     let layouts: [(u16, usize, &[&[u8]]); 3] = [
-        (52_200, 2, &[b"x", b"t1", b"t2"]),
-        (52_400, 2, &[b"x", b"pad", b"t1", b"t2"]),
-        (55_400, 3, &[b"x", b"t1", b"t2"]),
+        (24_600, 2, &[b"x", b"t1", b"t2"]),
+        (24_700, 2, &[b"x", b"pad", b"t1", b"t2"]),
+        (26_300, 3, &[b"x", b"t1", b"t2"]),
     ];
     for (port, workers, order) in layouts {
         let srv = server_full(
@@ -1037,7 +1037,7 @@ fn connect_again_moves_the_party() {
 /// branch), and the losing branch's delete removes only its media.
 #[test]
 fn forked_branches_get_their_own_media() {
-    let srv = server(61_400);
+    let srv = server(30_400);
     let client = endpoint();
     let (alice, bob1, bob2) = (endpoint(), endpoint(), endpoint());
     let send = |cookie: &str, pairs: Vec<(&str, V<'_>)>| {
@@ -1128,7 +1128,7 @@ fn forked_branches_get_their_own_media() {
 /// answered (no to-tag) goes too, rather than staying "offered".
 #[test]
 fn the_answerers_delete_ends_the_unanswered_branches() {
-    let srv = server(43_900);
+    let srv = server(20_700);
     let client = endpoint();
     let send = |cookie: &str, pairs: Vec<(&str, V<'_>)>| {
         let (r, out, _) = call(&client, srv.addr, &request(cookie, &pairs));

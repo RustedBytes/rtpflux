@@ -311,7 +311,7 @@ fn media_is_injected_into_another_party() {
 #[test]
 fn injected_media_is_transcoded() {
     use rtpflux_core::g711::{PT_PCMA, PT_PCMU, converter};
-    for (port, workers) in [(43_400, 1), (43_600, 2)] {
+    for (port, workers) in [(20_400, 1), (20_500, 2)] {
         let srv = server_full(
             port,
             "[[interface]]\nname = \"pub\"\naddress = \"127.0.0.1\"",
@@ -407,7 +407,7 @@ fn injected_media_is_transcoded() {
 #[test]
 #[allow(clippy::too_many_lines)] // Two calls, step by step.
 fn mesh_joins_parties_of_calls() {
-    let srv = server(43_800);
+    let srv = server(20_600);
     let client = endpoint();
     let ok = |cookie: &str, pairs: &[(&str, V<'_>)]| {
         let (r, why, raw) = call(&client, srv.addr, &request(cookie, pairs));
@@ -719,7 +719,7 @@ fn a_party_is_created_from_its_offer() {
 /// that already offered in an ordinary dialog is refused.
 #[test]
 fn create_from_offer_answers_srtp_and_refuses_a_dialogs_tag() {
-    let srv = server(59_900);
+    let srv = server(29_400);
     let client = endpoint();
     let a = endpoint();
     let offer = format!(

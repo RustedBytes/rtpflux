@@ -162,7 +162,7 @@ fn exchange(
 /// them: B's events reach A as tones, A's tones reach B as events.
 #[test]
 fn events_offered_to_the_answerer() {
-    let srv = server(53_700);
+    let srv = server(25_200);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a) = exchange(
@@ -210,7 +210,7 @@ fn events_offered_to_the_answerer() {
 /// them.
 #[test]
 fn events_kept_for_the_offerer() {
-    let srv = server(53_800);
+    let srv = server(25_300);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a) = exchange(
@@ -270,7 +270,7 @@ const OPUS: &str = "a=rtpmap:111 opus/48000/2\r\n";
 #[test]
 fn events_and_tones_in_opus() {
     use rtpflux::codec::Encoder;
-    let srv = server(57_200);
+    let srv = server(27_600);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let (to_b, to_a) = exchange(

@@ -64,8 +64,8 @@ fn the_web_ui_shows_the_relay_read_only() {
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 54200
-        max = 54263
+        min = 51700
+        max = 51763
         [sessions]
         max = 8
         [runtime]
@@ -441,7 +441,7 @@ fn api(ui: SocketAddr, control: SocketAddr) {
     let info = json(ui, "/api/v1/info");
     assert_eq!(info["pid"], std::process::id());
     assert_eq!(info["interfaces"][0]["name"], "lo");
-    assert_eq!(info["ports"], "54200-54263");
+    assert_eq!(info["ports"], "51700-51763");
     // Runtime facts: how each worker receives (io_uring, or recvmmsg and
     // why: a container may refuse io_uring), timeouts, ICE, warnings.
     assert_eq!(info["receive"], "io_uring");

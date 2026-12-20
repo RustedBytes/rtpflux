@@ -46,7 +46,7 @@ fn ts(p: &[u8]) -> u32 {
 /// one SSRC. A's own media to B is held back meanwhile and flows after.
 #[test]
 fn play_dtmf_as_telephone_events() {
-    let srv = server(51_600);
+    let srv = server(24_100);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -158,7 +158,7 @@ fn play_dtmf_as_telephone_events() {
 #[test]
 #[allow(clippy::cast_precision_loss)]
 fn play_dtmf_in_band() {
-    let srv = server(51_700);
+    let srv = server(24_200);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     let to_b = exchange_sdp(
@@ -228,7 +228,7 @@ fn play_dtmf_in_band() {
 /// the audio is A's again.
 #[test]
 fn silence_and_unsilence_media() {
-    let srv = server(51_800);
+    let srv = server(24_300);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -272,7 +272,7 @@ fn silence_and_unsilence_media() {
 /// requests per command, in rtpengine's form.
 #[test]
 fn statistics_report_the_relay() {
-    let srv = server(51_900);
+    let srv = server(24_400);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -303,7 +303,7 @@ fn statistics_report_the_relay() {
 /// (the rates are over the latest second sampled).
 #[test]
 fn statistics_report_rates() {
-    let srv = server(63_600);
+    let srv = server(31_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let to_a = dtmf_call(&client, srv.addr, &a, &b);
@@ -339,7 +339,7 @@ fn statistics_report_rates() {
 
 #[test]
 fn play_dtmf_errors() {
-    let srv = server(52_000);
+    let srv = server(24_500);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     dtmf_call(&client, srv.addr, &a, &b);
@@ -371,7 +371,7 @@ fn play_dtmf_errors() {
 /// stays held back until the keys are over (it was let through at once).
 #[test]
 fn stop_media_keeps_the_hold_of_keys_still_playing() {
-    let srv = server(57_300);
+    let srv = server(27_700);
     let client = endpoint();
     let (caller, callee) = (endpoint(), endpoint());
     exchange_sdp(
@@ -438,7 +438,7 @@ fn stop_media_keeps_the_hold_of_keys_still_playing() {
 /// numbers count the packets of both.
 #[test]
 fn keys_over_an_announcement_keep_the_clock() {
-    let srv = server(57_400);
+    let srv = server(27_800);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     dtmf_call(&client, srv.addr, &a, &b);
@@ -498,7 +498,7 @@ fn keys_over_an_announcement_keep_the_clock() {
 /// announcement's again, never mixed.
 #[test]
 fn in_band_keys_over_an_announcement_take_the_stream() {
-    let srv = server(57_500);
+    let srv = server(27_900);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     let port = |s: &UdpSocket| s.local_addr().unwrap().port();
@@ -573,7 +573,7 @@ fn in_band_keys_over_an_announcement_take_the_stream() {
 /// payload type B never took.
 #[test]
 fn keys_to_a_party_without_events_listed_are_tones() {
-    let srv = server(57_600);
+    let srv = server(28_000);
     let client = endpoint();
     let (a, b) = (endpoint(), endpoint());
     crate::codecs::codec_call(&client, srv.addr, b"unlisted-1", (&a, &b), ("0", "0"), &[]);

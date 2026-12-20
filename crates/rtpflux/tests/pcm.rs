@@ -188,7 +188,7 @@ impl Events {
 #[allow(clippy::too_many_lines)] // One service's barge-in, step by step.
 fn flush_generations() {
     let dir = temp_dir("gen");
-    let (daemon, sock) = relay(&dir, 63_700);
+    let (daemon, sock) = relay(&dir, 45_700);
     let service = UnixListener::bind(dir.join("bot.sock")).unwrap();
     let mut api = Client::connect(&sock).unwrap();
     api.call("events.subscribe", json!({})).unwrap();
@@ -326,7 +326,7 @@ fn pcm_threads() -> Vec<String> {
 #[allow(clippy::too_many_lines)] // Several services side by side.
 fn many_streams_share_two_threads() {
     let dir = temp_dir("shards");
-    let (daemon, sock) = relay(&dir, 63_900);
+    let (daemon, sock) = relay(&dir, 45_800);
     let mut api = Client::connect(&sock).unwrap();
     let mut ev = Events {
         api: Client::connect(&sock).unwrap(),
