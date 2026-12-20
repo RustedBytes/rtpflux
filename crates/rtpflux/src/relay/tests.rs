@@ -531,15 +531,17 @@ fn a_payload_type_no_bundle_member_has_is_dropped() {
 #[test]
 fn a_full_worker_hands_new_calls_to_another() {
     crate::test_logging::init();
-    // Two workers of 4 port pairs: two calls each.
+    // Two workers of 4 port pairs: two calls each. Every pair is needed,
+    // so the ports are outside the ephemeral range (32768-60999), where
+    // another test's socket bound to port 0 could take one.
     let config = Config::from_toml(
         r#"
         [[interface]]
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 39700
-        max = 39715
+        min = 61000
+        max = 61015
         [sessions]
         max = 4
         [runtime]

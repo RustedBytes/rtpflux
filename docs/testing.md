@@ -21,7 +21,11 @@ cargo test --workspace --doc     # nextest does not run doctests
 binaries at once. Tests that start a relay bind real ports on loopback, so
 each test binary has port ranges of its own, and each test a block within
 them: a new test takes a block no other test, in any binary, uses (and
-does not count blocks at run time, in a process-wide counter). The test
+does not count blocks at run time, in a process-wide counter). The
+relay skips ports something else holds, and tests bind their own sockets
+to port 0, which takes one from the ephemeral range (32768-60999 on
+Linux): a test that needs every port of its range takes it from
+61000-64999, outside that range. The test
 profile keeps line tables only (`[profile.test]` in `Cargo.toml`), which
 makes the many test binaries much faster to link.
 

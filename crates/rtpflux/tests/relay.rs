@@ -222,7 +222,9 @@ fn bursts_are_relayed_in_batches_and_in_order() {
 #[test]
 fn deleted_calls_stop_and_their_ports_are_reused() {
     // 4 pairs, 2 workers: each shard holds one call.
-    let mut r = relay(47_900, 4, 60);
+    // Every pair is needed: ports outside the ephemeral range (32768-60999),
+    // where another test's socket bound to port 0 could take one.
+    let mut r = relay(61_100, 4, 60);
     let (a, b) = (endpoint(), endpoint());
     let first = call(&mut r, &a, &b, Learning::Off, false);
     let second = call(&mut r, &a, &b, Learning::Off, false);
