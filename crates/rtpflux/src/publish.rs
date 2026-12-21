@@ -77,6 +77,13 @@ fn hidden_answer(sdp: &[u8], direction: impl Fn(usize) -> &'static str) -> Vec<u
             || line.starts_with("a=ice-")
             || line.starts_with("a=candidate:")
             || line == "a=end-of-candidates"
+            // The offerer's own stream: its SSRCs and track ids are not the
+            // answerer's. Echoed back, a browser expects its own SSRC from
+            // us and leaves what we send (another one) unplayed.
+            || line.starts_with("a=ssrc:")
+            || line.starts_with("a=ssrc-group:")
+            || line.starts_with("a=msid:")
+            || line.starts_with("a=msid-semantic")
         {
             continue;
         } else {
@@ -90,6 +97,26 @@ fn hidden_answer(sdp: &[u8], direction: impl Fn(usize) -> &'static str) -> Vec<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_does_not_claim_the_offerers_stream() {
+        let offer = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n\
+            a=msid-semantic: WMS s1\r\nm=audio 30000 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\n\
+            a=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=msid:s1 t1\r\n\
+            a=ssrc-group:FID 7 8\r\na=ssrc:518493119 cname:x\r\na=ssrc:518493119 msid:s1 t1\r\n";
+        let answer = String::from_utf8(hidden_answer(offer.as_bytes(), |_| "sendrecv")).unwrap();
+        for gone in ["a=ssrc", "a=msid", "518493119"] {
+            assert!(!answer.contains(gone), "{gone} in {answer}");
+        }
+        for kept in [
+            "a=mid:0",
+            "a=rtpmap:111 opus/48000/2",
+            "a=fmtp:111 minptime=10;useinbandfec=1",
+            "a=sendrecv",
+        ] {
+            assert!(answer.contains(kept), "{kept} not in {answer}");
+        }
+    }
 
     const OFFER: &str = "v=0\r\no=- 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\n\
         t=0 0\r\na=sendonly\r\nm=audio 30000 RTP/AVP 0\r\na=ice-ufrag:x\r\n\
