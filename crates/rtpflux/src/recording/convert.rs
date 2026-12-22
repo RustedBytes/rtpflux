@@ -221,6 +221,59 @@ pub fn convert(pcap: &Path, c: &Conversion) -> std::io::Result<PathBuf> {
     Ok(out)
 }
 
+/// What is left to do with a converted recording: storing it, and telling
+/// the subscribers.
+type Task<'env> = Box<dyn FnOnce() + Send + 'env>;
+
+/// Runs tasks on the upload threads, or at once without any (local
+/// storage: there is nothing to wait for).
+pub(super) struct Uploads<'env>(Option<Sender<Task<'env>>>);
+
+impl<'env> Uploads<'env> {
+    /// `workers` threads of `scope`, which end when the `Uploads` is dropped
+    /// and what was handed to them is done.
+    fn start<'scope>(
+        scope: &'scope std::thread::Scope<'scope, 'env>,
+        workers: usize,
+    ) -> std::io::Result<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<Task<'env>>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        for _ in 0..workers.max(1) {
+            let rx = std::sync::Arc::clone(&rx);
+            std::thread::Builder::new()
+                .name("rtpflux-upload".to_owned())
+                .spawn_scoped(scope, move || {
+                    loop {
+                        // Held only while waiting for a task, not while
+                        // running it.
+                        let task = rx
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .recv();
+                        let Ok(task) = task else { return };
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(task)).is_err() {
+                            log::error!("recording: an upload panicked; its files stay local");
+                        }
+                    }
+                })?;
+        }
+        Ok(Uploads(Some(tx)))
+    }
+
+    pub(super) fn run(&self, task: impl FnOnce() + Send + 'env) {
+        match &self.0 {
+            // The threads outlive the sender: sending cannot fail while it
+            // is here, but a task is not lost if it does.
+            Some(tx) => {
+                if let Err(std::sync::mpsc::SendError(task)) = tx.send(Box::new(task)) {
+                    task();
+                }
+            }
+            None => task(),
+        }
+    }
+}
+
 /// Convert each job that arrives until every sender is gone, then hand the
 /// finished recording's files to `store`. The pcap is removed after a
 /// successful conversion of a recording that ended for good, unless it is
@@ -229,6 +282,12 @@ pub fn convert(pcap: &Path, c: &Conversion) -> std::io::Result<PathBuf> {
 /// continued: with `resumable` (a state file, so the call comes back) it is
 /// not converted now, which would be redone when it ends and only holds
 /// up the shutdown; without, it is converted, as it will not come back.
+///
+/// Uploads run on threads of their own ([`Store::workers`]), so a slow
+/// storage holds up neither converting nor the other uploads; all are done
+/// when this returns.
+///
+/// [`Store::workers`]: super::store::Store::workers
 pub fn run(
     jobs: &Receiver<Job>,
     store: &super::store::Store,
@@ -236,10 +295,32 @@ pub fn run(
     activity: &super::activity::Activity,
     events: Option<&crate::relay::media_events::MediaEvents>,
 ) {
+    std::thread::scope(|scope| {
+        let uploads = if store.uploads() {
+            Uploads::start(scope, store.workers()).unwrap_or_else(|e| {
+                log::error!("recording: upload threads: {e}; uploading between conversions");
+                Uploads(None)
+            })
+        } else {
+            Uploads(None)
+        };
+        convert_all(jobs, store, resumable, activity, events, &uploads);
+    });
+}
+
+/// [`run`]'s loop.
+fn convert_all<'env>(
+    jobs: &Receiver<Job>,
+    store: &'env super::store::Store,
+    resumable: bool,
+    activity: &super::activity::Activity,
+    events: Option<&'env crate::relay::media_events::MediaEvents>,
+    uploads: &Uploads<'env>,
+) {
     use crate::relay::media_events::{MediaEventKind, Subject};
     // A finished recording (its last job) is reported to the control
     // thread's subscribers: its file, and whether it was uploaded.
-    let report = |job: &Job, file: Option<String>, uploaded: Option<bool>| {
+    let report = move |job: &Job, file: Option<String>, uploaded: Option<bool>| {
         if let Some(ev) = events.filter(|_| job.last) {
             let m = &job.conversion.meta;
             ev.emit(
@@ -259,7 +340,7 @@ pub fn run(
     };
     for job in jobs {
         if let Some(mix) = &job.mix {
-            super::mixrec::run(mix, &job.conversion, store, events);
+            super::mixrec::run(mix, &job.conversion, store, events, uploads);
             continue;
         }
         if !job.last && resumable {
@@ -298,10 +379,12 @@ pub fn run(
                     }
                 }
                 if job.last {
-                    let left = store.keep(&files, &job.conversion.meta);
-                    let uploaded = store.uploads().then_some(left.is_empty());
-                    let file = files.first().map(|f| f.display().to_string());
-                    report(&job, file, uploaded);
+                    uploads.run(move || {
+                        let left = store.keep(&files, &job.conversion.meta);
+                        let uploaded = store.uploads().then_some(left.is_empty());
+                        let file = files.first().map(|f| f.display().to_string());
+                        report(&job, file, uploaded);
+                    });
                 }
             }
             Err(e) => {
@@ -413,6 +496,36 @@ mod tests {
             assert!(pcap.exists(), "the pcap stays, to be continued");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A task that waits (a hung storage) holds up neither the caller nor
+    /// the tasks after it, a panicking one takes no thread with it, and all
+    /// are done when the scope ends.
+    #[test]
+    fn a_slow_upload_does_not_hold_up_the_others() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let done = AtomicU32::new(0);
+        std::thread::scope(|scope| {
+            let uploads = Uploads::start(scope, 2).unwrap();
+            let (release, hung) = channel::<()>();
+            let done = &done;
+            uploads.run(move || {
+                let _ = hung.recv_timeout(Duration::from_secs(30));
+                done.fetch_add(1, Ordering::SeqCst);
+            });
+            uploads.run(|| panic!("an upload's panic (expected in this test)"));
+            let (tx, rx) = channel();
+            uploads.run(move || {
+                done.fetch_add(1, Ordering::SeqCst);
+                tx.send(()).unwrap();
+            });
+            rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(done.load(Ordering::SeqCst), 1, "the first still waits");
+            release.send(()).unwrap();
+        });
+        assert_eq!(done.load(Ordering::SeqCst), 2);
     }
 
     /// A call encrypted end to end (ZRTP in the recording) is not

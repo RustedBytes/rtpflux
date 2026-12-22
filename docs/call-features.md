@@ -410,10 +410,86 @@ rtpflux -c rtpflux.toml
 - **Failures:** each file is tried three times. A file that still cannot
   be uploaded stays in the local directory, and the error is logged.
 - `keep_local = true` uploads and also keeps the local copies.
+- **Parallel uploads:** `workers` recordings (4 by default) are uploaded at
+  once, apart from the conversion, so a slow server does not hold up the
+  rest.
 - A recording interrupted because rtpflux stopped is uploaded when it
   finally ends, after the restart.
 - S3 storage needs a build with the `s3` feature
   (`cargo build --release --features s3`); the Docker image has it.
+
+#### A storage per recording (resolver)
+
+All recordings go to the one bucket of `[recording.s3]`, unless a
+`[recording.s3.resolver]` section names a service that knows better: one
+customer's recordings in Frankfurt, another's on a server of its own. The
+relay asks it about each finished recording before uploading:
+
+```toml
+[recording.s3.resolver]
+url = "https://hooks.example.com/recording-storage"
+timeout_ms = 5000        # each attempt's deadline (100–60000)
+attempts = 5             # 1–20
+backoff_ms = 1000        # before the first retry, doubled after it, up to 30 s
+on_failure = "default"   # or "keep"
+```
+
+It gets an HTTP `POST` with the call and the files (`name` is the path
+under `[recording] dir`; a conference mixer's recording also has a
+`mixer_id`):
+
+```json
+{
+  "event": "recording.storage",
+  "call_id": "a84b4c76e66710@pc33",
+  "from_tag": "1928301774",
+  "to_tag": "a6c85cf",
+  "section": 1,
+  "metadata": { "company": "Example Ltd" },
+  "files": [
+    { "name": "call-1.opus", "content_type": "audio/ogg", "size": 412733 },
+    { "name": "call-1.json", "content_type": "application/json", "size": 911 }
+  ]
+}
+```
+
+and answers with a bucket and, for **every** file, its object key and a
+[presigned](https://docs.aws.amazon.com/AmazonS3/latest/userguide/PresignedUrlUploadObject.html)
+`PUT` URL:
+
+```json
+{
+  "storage": "eu-1",
+  "bucket": "acme-eu",
+  "files": {
+    "call-1.opus": { "key": "acme/call-1.opus", "url": "https://s3.gra.io.cloud.ovh.net/acme-eu/acme/call-1.opus?X-Amz-…" },
+    "call-1.json": { "key": "acme/call-1.json", "url": "https://…" }
+  }
+}
+```
+
+- **Credentials** of those services stay with the resolver: the relay
+  only ever gets URLs that permit writing these files, and never logs
+  them. Let them be valid for an hour or so (uploads are retried), and use
+  `https://` for the resolver's own URL when it is on another machine.
+- `204`, or an answer without `files`, means the bucket of
+  `[recording.s3]`, which is always needed.
+- Each file is sent with the `Content-Type` in the request; sign that
+  value if the URL's signature covers the header.
+- `storage` is optional: a name of yours for the place, passed on in the
+  [webhook](#upload-notifications-webhook), whose `bucket` and `files`
+  describe where the recording really went.
+- **Failures:** timeouts, connection errors, `5xx`, `408` and `429` are
+  retried (after `Retry-After`, if it is longer), so a resolver that does
+  not know the call yet can answer `503`. When there is no usable answer,
+  or a file is refused three times by the storage named, `on_failure`
+  decides: `"default"` puts the whole recording in the bucket of
+  `[recording.s3]`, `"keep"` leaves it in the local directory. A recording
+  is never described as spread over two storages, but files sent before
+  the failure may remain in the one that failed.
+- Requests carry the webhook's `X-Rtpflux-Event` (`recording.storage`),
+  `X-Rtpflux-Timestamp` and, with `RTPFLUX_WEBHOOK_SECRET` set,
+  `X-Rtpflux-Signature`. Check it as shown below.
 
 #### Upload notifications (webhook)
 
@@ -458,7 +534,8 @@ The body is JSON:
 `complete` is false when a file could not be uploaded; `not_uploaded`
 then names it (it stays in the local directory). No notification is sent
 when nothing was uploaded. The `url`s are not presigned: the receiver
-needs its own access to the bucket.
+needs its own access to the bucket. `storage` is there when a
+[resolver](#a-storage-per-recording-resolver) chose the bucket and named it.
 
 - **Delivery** runs on a thread of its own, from a queue of `queue`
   notifications, so a slow or unreachable receiver never holds up the

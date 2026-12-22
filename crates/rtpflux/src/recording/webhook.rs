@@ -142,6 +142,10 @@ pub struct Event {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub metadata: BTreeMap<String, String>,
     pub bucket: String,
+    /// The storage `[recording.s3.resolver]` chose, as it named it; absent
+    /// when the files are in the bucket of `[recording.s3]`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
     pub files: Vec<UploadedFile>,
     /// Every file of the recording was uploaded.
     pub complete: bool,
@@ -172,6 +176,7 @@ impl Event {
             section: meta.section,
             metadata: meta.metadata.clone(),
             bucket: bucket.to_owned(),
+            storage: None,
             complete: not_uploaded.is_empty(),
             files,
             not_uploaded,
@@ -802,6 +807,7 @@ mod tests {
             section: 1,
             metadata: BTreeMap::new(),
             bucket: "b".to_owned(),
+            storage: None,
             files: Vec::new(),
             complete: true,
             not_uploaded: Vec::new(),
