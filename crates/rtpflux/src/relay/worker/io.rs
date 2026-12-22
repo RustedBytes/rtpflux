@@ -509,27 +509,44 @@ impl Worker {
             [IoSlice::new(s)]
         });
         let cmsgs: [ControlMessage<'_>; 0] = [];
-        let sent = match sendmmsg(
-            fd,
-            &mut self.send_hdr,
-            iovs[..n].iter(),
-            &self.send_addrs[..n],
-            cmsgs,
-            MsgFlags::MSG_DONTWAIT,
-        ) {
-            Ok(results) => results.count(),
-            Err(e) => {
-                log::trace!(
-                    "media worker {}: sendmmsg on slot {out_slot}: {e}",
-                    self.index
-                );
-                0
+        // The kernel stops at a datagram it cannot send (too long for the
+        // path, a destination refused): that one is skipped, the rest go.
+        let (mut at, mut sent, mut bytes) = (0, 0, 0);
+        while at < n {
+            match sendmmsg(
+                fd,
+                &mut self.send_hdr,
+                iovs[at..n].iter(),
+                &self.send_addrs[at..n],
+                cmsgs,
+                MsgFlags::MSG_DONTWAIT,
+            ) {
+                Ok(results) => {
+                    let k = results.count().min(n - at);
+                    if k == 0 {
+                        break;
+                    }
+                    sent += k;
+                    bytes += items[at..at + k].iter().map(|it| it.3).sum::<usize>();
+                    at += k;
+                }
+                Err(Errno::EINTR) => {}
+                Err(e) => {
+                    log::trace!(
+                        "media worker {}: sendmmsg on slot {out_slot}: {e}",
+                        self.index
+                    );
+                    // No room in the socket's buffer: none for the rest.
+                    if matches!(e, Errno::EAGAIN | Errno::ENOBUFS) {
+                        break;
+                    }
+                    at += 1;
+                }
             }
-        };
+        }
         self.stats
             .forwarded
             .fetch_add(sent as u64, Ordering::Relaxed);
-        let bytes: usize = items[..sent.min(n)].iter().map(|it| it.3).sum();
         self.stats
             .forwarded_bytes
             .fetch_add(bytes as u64, Ordering::Relaxed);

@@ -6,7 +6,7 @@
 //! stream, holding back the other side's audio while they come (as an
 //! announcement does). A flush drops the frames queued.
 
-use super::features::{BLOCK_PLAY, Kind, random_stream};
+use super::features::{Kind, random_stream};
 use super::{Slot, Worker};
 use crate::pcm::stream::{RtpCopy, WorkerEnd};
 use crate::relay::CallId;
@@ -18,9 +18,6 @@ const RELEASE_AFTER: u32 = 3;
 /// A leg's stream.
 #[derive(Debug)]
 pub(super) struct PcmLeg {
-    call: CallId,
-    /// The slot whose media is held back while audio is injected.
-    other: Slot,
     end: WorkerEnd,
     seen_flushes: u64,
     next_ms: u64,
@@ -38,20 +35,13 @@ impl Worker {
         end: Option<WorkerEnd>,
         ssrc: Option<rtpflux_core::rtp::Ssrc>,
     ) {
-        let Some(c) = self.calls.get(&call) else {
+        if !self.calls.contains_key(&call) {
             return;
-        };
-        let other = if c.slots[0] == slot {
-            c.slots[2]
-        } else {
-            c.slots[0]
-        };
+        }
         self.pcm_release(slot);
         if let Some(p) = self.pcm_legs.get_mut(slot) {
             *p = end.map(|end| {
                 Box::new(PcmLeg {
-                    call,
-                    other,
                     end,
                     seen_flushes: 0,
                     next_ms: 0,
@@ -93,12 +83,7 @@ impl Worker {
             return;
         }
         p.holding = false;
-        let other = p.other;
-        if !self.hold.finish(Kind::Announcement, slot.index())
-            && let Some(b) = self.blocked.get_mut(other)
-        {
-            *b &= !BLOCK_PLAY;
-        }
+        self.end_play(Kind::Announcement, slot);
     }
 
     /// The RTP packet at `bufs[at..at + len]` arrived on `leg`: copied for
@@ -188,25 +173,17 @@ impl Worker {
             }
             if release {
                 self.pcm_release(slot);
-                let call = p_call(self, slot);
-                if let Some(call) = call {
-                    self.refresh_offload(call);
-                }
             }
             return;
         };
         p.idle = 0;
         p.end.played.fetch_add(1, Ordering::Relaxed);
         p.end.consumed.fetch_add(1, Ordering::Relaxed);
-        let (call, other, first, hold) = (p.call, p.other, p.first, !p.holding);
+        let (first, hold) = (p.first, !p.holding);
         p.first = false;
         if hold {
             p.holding = true;
-            self.hold.start(Kind::Announcement, slot.index());
-            if let Some(b) = self.blocked.get_mut(other) {
-                *b |= BLOCK_PLAY;
-            }
-            self.refresh_offload(call);
+            self.start_play(Kind::Announcement, slot);
         }
         let dst = self
             .legs
@@ -246,9 +223,4 @@ impl Worker {
         }
         self.pcm_slots.retain(|s| !slots.contains(s));
     }
-}
-
-/// The call of the stream on `slot`.
-fn p_call(w: &Worker, slot: Slot) -> Option<CallId> {
-    w.pcm_legs.get(slot)?.as_ref().map(|p| p.call)
 }

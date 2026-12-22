@@ -1,6 +1,6 @@
 //! Moving settled calls into the XDP fast path.
 
-use super::features::{BLOCK_MEDIA, BLOCK_PLAY, BLOCK_SILENCE};
+use super::features::{BLOCK_MEDIA, BLOCK_SILENCE};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 
@@ -32,7 +32,8 @@ impl Worker {
         if self
             .blocked
             .get(slot)
-            .is_some_and(|&b| b & (BLOCK_MEDIA | BLOCK_PLAY) != 0)
+            .is_some_and(|&b| b & BLOCK_MEDIA != 0)
+            || self.held_for_play(slot)
         {
             f |= flags::DROP;
         }
@@ -254,6 +255,31 @@ impl Worker {
             if let Some(c) = self.calls.get_mut(&call) {
                 c.offload = OffloadState::No;
             }
+        }
+    }
+
+    /// The leg of RTP slot `slot` changed (its peer's address, its keys,
+    /// what plays to it): the kernel flows of whoever sends to it change
+    /// too, in its own call or one it is `connect`ed to.
+    pub(super) fn refresh_senders(&mut self, slot: Slot) {
+        if self.offload.is_none() {
+            return;
+        }
+        let slot = slot.rtp();
+        let calls: Vec<CallId> = self
+            .calls
+            .iter()
+            .filter(|(_, c)| matches!(c.offload, OffloadState::Pending(_) | OffloadState::Active))
+            .filter(|(_, c)| {
+                [c.slots[0], c.slots[2]].into_iter().any(|s| {
+                    let to = self.legs.get(s).and_then(Option::as_ref);
+                    s == slot || to.is_some_and(|l| l.partner == slot)
+                })
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for call in calls {
+            self.refresh_offload(call);
         }
     }
 

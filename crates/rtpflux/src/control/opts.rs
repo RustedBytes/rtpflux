@@ -825,15 +825,11 @@ fn codec_names<'a>(d: &Dict<'a>) -> Vec<(&'static [u8], &'a [u8])> {
             }
         }
     }
-    if let Some(Value::List(flags)) = d.get(b"flags") {
-        for f in &flags {
-            if let Value::Bytes(f) = f
-                && let Some((key, n)) = CODEC_KEYS.iter().find_map(|&(key, prefix)| {
-                    Some((key, f.strip_prefix(prefix).filter(|n| !n.is_empty())?))
-                })
-            {
-                names.push((key, n));
-            }
+    for f in words(d.get(b"flags")) {
+        if let Some((key, n)) = CODEC_KEYS.iter().find_map(|&(key, prefix)| {
+            Some((key, f.strip_prefix(prefix).filter(|n| !n.is_empty())?))
+        }) {
+            names.push((key, n));
         }
     }
     names

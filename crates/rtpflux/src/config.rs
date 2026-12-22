@@ -1031,6 +1031,12 @@ impl Config {
                     .iter()
                     .map(|a| ("control.listen_http", *a)),
             )
+            .chain(
+                self.control
+                    .native_listen
+                    .iter()
+                    .map(|a| ("control.native_listen", *a)),
+            )
             .chain(self.metrics.listen.iter().map(|a| ("metrics.listen", *a)))
             .chain(self.webui.listen.iter().map(|a| ("webui.listen", *a)));
         for transport in [udp.collect::<Vec<_>>(), tcp.collect()] {

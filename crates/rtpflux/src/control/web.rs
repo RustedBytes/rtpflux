@@ -274,7 +274,7 @@ impl Control {
             "from_tag": String::from_utf8_lossy(super::base_tag(from_tag)),
             "key": String::from_utf8_lossy(from_tag),
             "to_tag": s.to_tag.as_deref().map(String::from_utf8_lossy),
-            "state": if s.to_tag.is_some() { "answered" } else { "offered" },
+            "state": if s.answered { "answered" } else { "offered" },
             "created": s.created,
             "age": now.saturating_sub(s.created),
             "interfaces": format!("{} → {}", name(s.dir[0]), name(s.dir[1])),
@@ -282,7 +282,7 @@ impl Control {
             "security": kinds.join(", "),
             "recording": extras.iter().any(|e| e.recording.is_some()),
             "blocked": extras.iter().any(|e| e.blocked.iter().any(|b| !b.is_empty())),
-            "playing": extras.iter().any(|e| e.playing.iter().any(Option::is_some)),
+            "playing": extras.iter().any(|e| (0..2).any(|i| e.plays(i, super::unix_ms()))),
             "links": links,
         })
     }
@@ -552,7 +552,7 @@ impl Control {
                 "b": side(true),
                 "recording": extras.and_then(|e| e.recording.clone()),
                 "blocked": extras.map(|e| e.blocked),
-                "playing": extras.map(|e| [e.playing[0].is_some(), e.playing[1].is_some()]),
+                "playing": extras.map(|e| [0, 1].map(|i| e.plays(i, super::unix_ms()))),
             }));
         }
         row["media"] = Value::Array(sections);

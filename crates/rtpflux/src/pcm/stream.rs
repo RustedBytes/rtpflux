@@ -378,6 +378,7 @@ fn inject_for(spec: &Spec) -> std::io::Result<Injection> {
             samples: Vec::with_capacity(frame::MAX_SAMPLES),
             ready: None,
             queued: 0,
+            idle: 0,
             marks: VecDeque::new(),
         };
         (Some(inject), Some((rx, pt, spec.clock)))
@@ -402,6 +403,10 @@ struct Outgoing {
 }
 
 /// The service's audio on its way to the endpoint.
+/// Ticks (20 ms) without audio after which a mark's last partial frame is
+/// played.
+const TAIL_TICKS: u32 = 3;
+
 struct Inject {
     tx: SyncSender<Encoded>,
     encoder: crate::codec::Encoder,
@@ -417,6 +422,8 @@ struct Inject {
     ready: Option<Encoded>,
     /// Frames put in the worker's queue.
     queued: u64,
+    /// Ticks since audio was last added to `pending`.
+    idle: u32,
     /// (mark id, frames queued before it, its generation).
     marks: VecDeque<(u32, u64, u64)>,
 }
@@ -497,9 +504,24 @@ impl Stream {
         if !self.fork_tick() {
             return false;
         }
+        self.close_tail();
         self.pump();
         self.answer_marks();
         self.write_out()
+    }
+
+    /// The end of what the service said, less than a frame, with a mark
+    /// after it: once nothing more comes, it is played as a frame filled
+    /// with silence (else it and its mark would wait for good).
+    fn close_tail(&mut self) {
+        let Some(i) = &mut self.inject else {
+            return;
+        };
+        i.idle = i.idle.saturating_add(1);
+        let tail = !i.pending.is_empty() && i.pending.len() < i.frame;
+        if tail && i.idle >= TAIL_TICKS && !i.marks.is_empty() {
+            i.pending.resize(i.frame, 0);
+        }
     }
 
     /// The endpoint's audio of the last 20 ms, decoded and analysed, into
@@ -808,6 +830,7 @@ impl Stream {
         };
         match h.kind {
             Kind::Audio => {
+                i.idle = 0;
                 i.samples.clear();
                 i.samples.extend(
                     self.rbuf[HEADER..end]

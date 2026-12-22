@@ -122,24 +122,7 @@ impl Worker {
                     candidates,
                     end_of_candidates,
                 }) => self.ice_candidates(call, leg, &candidates, end_of_candidates),
-                Ok(Command::Offloaded { call, ok }) => {
-                    let now = self.now_ms();
-                    let pending = self
-                        .calls
-                        .get(&call)
-                        .is_some_and(|c| matches!(c.offload, OffloadState::Pending(_)));
-                    if pending && let Some(c) = self.calls.get_mut(&call) {
-                        c.offload = if ok {
-                            OffloadState::Active
-                        } else {
-                            OffloadState::RetryAt(now + OFFLOAD_RETRY_MS)
-                        };
-                    } else if ok && let Some(tx) = &self.offload {
-                        // Taken back (or gone) meanwhile: the kernel must
-                        // not go on relaying it.
-                        let _ = tx.send(OffloadMsg::Remove { call });
-                    }
-                }
+                Ok(Command::Offloaded { call, ok }) => self.offloaded(call, ok),
                 Ok(Command::Shutdown) | Err(TryRecvError::Disconnected) => return false,
                 Err(TryRecvError::Empty) => {
                     self.stats
@@ -148,6 +131,26 @@ impl Worker {
                     return true;
                 }
             }
+        }
+    }
+
+    /// The controller's word on `call`: its flows are installed (`ok`), or
+    /// it is (again) relayed here.
+    fn offloaded(&mut self, call: CallId, ok: bool) {
+        let retry = OffloadState::RetryAt(self.now_ms() + OFFLOAD_RETRY_MS);
+        let state = self.calls.get_mut(&call).map(|c| &mut c.offload);
+        match (state, ok) {
+            (Some(s @ OffloadState::Pending(_)), true) => *s = OffloadState::Active,
+            // Refused, or its flows changed and could not be installed.
+            (Some(s @ (OffloadState::Pending(_) | OffloadState::Active)), false) => *s = retry,
+            // Taken back (or gone) meanwhile: the kernel must not go on
+            // relaying it.
+            (_, true) => {
+                if let Some(tx) = &self.offload {
+                    let _ = tx.send(OffloadMsg::Remove { call });
+                }
+            }
+            (_, false) => {}
         }
     }
 
@@ -185,13 +188,7 @@ impl Worker {
                 .media
                 .dtls
                 .filter(|_| !(rtcp && leg.media.rtcp_mux))
-                .map(|side| {
-                    Box::new(DtlsLeg {
-                        side,
-                        assoc: None,
-                        started_ms: now,
-                    })
-                });
+                .map(|side| Box::new(DtlsLeg::new(side, now)));
             self.ice[slot] = leg.media.ice;
             self.dtmf[slot] = leg
                 .media
@@ -238,6 +235,9 @@ impl Worker {
         self.ice_close(&c.slots);
         self.untap(&c.slots);
         self.pcm_forget(&c.slots);
+        for s in [c.slots[0], c.slots[2]] {
+            self.video_tap(s, None);
+        }
         if matches!(c.offload, OffloadState::Pending(_) | OffloadState::Active)
             && let Some(tx) = &self.offload
         {
@@ -332,6 +332,14 @@ impl Worker {
         } else {
             (c.slots[0], c.slots[1])
         };
+        // `connect`ed elsewhere: what it sends is converted for that party.
+        let own = c.slots;
+        let joined = self.remote.get(s_rtp).is_some_and(Option::is_some)
+            || self
+                .legs
+                .get(s_rtp)
+                .and_then(Option::as_ref)
+                .is_some_and(|l| !own.contains(&l.partner));
         for (slot, latch, is_rtcp) in [(s_rtp, rtp, false), (s_rtcp, rtcp, true)] {
             if let Some(Some(leg)) = self.legs.get_mut(slot) {
                 leg.latch = latch;
@@ -346,6 +354,7 @@ impl Worker {
                 *o = media.opaque;
             }
             if !is_rtcp
+                && !joined
                 && let Some(t) = self.transcode.get_mut(slot)
                 && t.as_ref().map(|t| t.config) != media.transcode
             {
@@ -373,9 +382,11 @@ impl Worker {
                 }
             }
             if let Some(side) = media.dtls {
-                // RFC 5763 §6.7.1: the same role keeps the association (and
-                // its keys); new fingerprints are checked against it.
-                let kept = matches!(self.dtls.get(slot), Some(Some(l)) if l.side.role == side.role);
+                // RFC 5763 §6.7.1: the same role and certificate keep the
+                // association (and its keys); another certificate's
+                // fingerprints (the endpoint was replaced) start a new one.
+                let kept = matches!(self.dtls.get(slot), Some(Some(l)) if l.side.role == side.role
+                    && l.assoc.as_ref().is_none_or(|a| a.serves(&side.remote)));
                 let wanted = !(is_rtcp && media.rtcp_mux);
                 if kept {
                     let progress = self.dtls[slot].as_mut().and_then(|l| {
@@ -389,13 +400,7 @@ impl Worker {
                         self.report_dtls(done);
                     }
                 } else if let Some(d) = self.dtls.get_mut(slot) {
-                    *d = wanted.then(|| {
-                        Box::new(DtlsLeg {
-                            side,
-                            assoc: None,
-                            started_ms: 0,
-                        })
-                    });
+                    *d = wanted.then(|| Box::new(DtlsLeg::new(side, 0)));
                     if let Some(c) = self.crypto.get_mut(slot) {
                         *c = LegCrypto::new(srtp, is_rtcp, true);
                     }
@@ -415,15 +420,16 @@ impl Worker {
         self.ice_apply(s_rtp, true);
         let now = self.now_ms();
         self.start_dtls_clients(now, &[s_rtp, s_rtcp]);
-        let Some(c) = self.calls.get_mut(&call) else {
-            return;
-        };
-        if matches!(c.offload, OffloadState::Pending(_) | OffloadState::Active) {
+        if let Some(c) = self.calls.get_mut(&call)
+            && matches!(c.offload, OffloadState::Pending(_) | OffloadState::Active)
+        {
             if let Some(tx) = &self.offload {
                 let _ = tx.send(OffloadMsg::Remove { call });
             }
             c.offload = OffloadState::No;
         }
+        // And a party of another call sending to it.
+        self.refresh_senders(s_rtp);
     }
 
     pub(super) fn query(&self, call: CallId) -> QueryReply {
@@ -496,10 +502,22 @@ impl Worker {
             .fetch_add(octets[0] + octets[1], Ordering::Relaxed);
         if let Some(c) = self.calls.get(&call) {
             for (d, slot) in [c.slots[0], c.slots[2]].into_iter().enumerate() {
+                let mut to = None;
                 if let Some(Some(leg)) = self.legs.get_mut(slot) {
                     leg.last_active_ms = now;
                     leg.packets += packets[d];
                     leg.octets += octets[d];
+                    to = (packets[d] > 0).then_some(leg.partner);
+                }
+                // Whoever it was sent to is alive too, in another call as
+                // well ([`Worker::mark_sent`]), or on another worker.
+                if let Some(Some(r)) = self.remote.get(slot)
+                    && packets[d] > 0
+                    && let Ok(mut m) = r.mine.lock()
+                {
+                    m.carried = m.carried.wrapping_add(packets[d]);
+                } else if let Some(Some(l)) = to.and_then(|t| self.legs.get_mut(t)) {
+                    l.last_active_ms = now;
                 }
             }
         }

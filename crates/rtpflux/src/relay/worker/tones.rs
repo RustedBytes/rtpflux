@@ -13,7 +13,7 @@
 //! G.711): the key's two frequencies (ITU-T Q.23), half the level each,
 //! then silence for the pause.
 
-use super::features::{BLOCK_PLAY, Kind, PLAY_FRAME, PlayStream};
+use super::features::{Kind, PLAY_FRAME, PlayStream};
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use rtpflux_core::rtp::Pt;
@@ -93,13 +93,12 @@ pub const SINE: u8 = 17;
 /// End packets per event (RFC 4733 §2.5.1.4: three).
 const ENDS: u8 = 3;
 
-/// Tones in progress towards RTP slot `slot`; `other`'s media to it is
+/// Tones in progress towards RTP slot `slot`; what others send to it is
 /// held back meanwhile.
 #[derive(Debug)]
 pub(super) struct TonePlayback {
     pub(super) call: CallId,
     pub(super) slot: Slot,
-    other: Slot,
     tones: Tones,
     /// The key being played, and how far into it (with its pause).
     key: usize,
@@ -111,11 +110,20 @@ pub(super) struct TonePlayback {
     /// A key held for as long as the source holds it (DTMF transcoding):
     /// its length is set when it is released.
     live: bool,
+    /// When a live key was last heard of at its source (`None`: it is not
+    /// followed).
+    heard_ms: Option<u64>,
     /// Tones in a codec other than G.711: its encoder.
     coder: Option<Box<ToneCoder>>,
 }
 
 impl TonePlayback {
+    /// The live key was released: it ends now.
+    fn release(&mut self) {
+        self.tones.duration_ms = self.elapsed_ms.div_ceil(20).max(2) * 20;
+        self.live = false;
+    }
+
     /// Keys played as audio (not as telephone events), with some still to
     /// send.
     pub(super) fn inband(&self) -> bool {
@@ -133,6 +141,10 @@ impl TonePlayback {
 
 /// A live key's length until it is released.
 const HELD_MS: u32 = 60_000;
+
+/// A live key nothing was heard of for this long is over: its end was lost
+/// (all three end packets, RFC 4733 §2.5.1.4), or its source fell silent.
+const LOST_MS: u64 = 300;
 
 /// The two frequencies of an event code (ITU-T Q.23), if a key.
 #[must_use]
@@ -158,26 +170,22 @@ impl Worker {
         let Some(c) = self.calls.get(&call) else {
             return;
         };
-        let (to, other) = if leg == CallLeg::B {
-            (c.slots[2], c.slots[0])
-        } else {
-            (c.slots[0], c.slots[2])
-        };
-        self.start_tones(call, to, other, tones, false);
+        let to = c.slots[leg.rtp_slot()];
+        self.start_tones(call, to, tones, false);
     }
 
-    /// Start a key held at slot `other` towards slot `to` (DTMF
-    /// transcoding), until [`Worker::live_tone_end`].
+    /// Start a key held towards slot `to` (DTMF transcoding), until
+    /// [`Worker::live_tone_end`], or until nothing was heard of it
+    /// ([`Worker::live_tone_heard`]) for [`LOST_MS`].
     pub(super) fn live_tone_start(
         &mut self,
         call: CallId,
         to: Slot,
-        other: Slot,
         code: u8,
         volume: u8,
         mode: ToneMode,
     ) {
-        self.live_sound_start(call, (to, other), (code, 0), volume, mode);
+        self.live_sound_start(call, to, (code, 0), volume, mode);
     }
 
     /// As [`Worker::live_tone_start`], for a key or [`SILENCE`], or
@@ -185,7 +193,7 @@ impl Worker {
     pub(super) fn live_sound_start(
         &mut self,
         call: CallId,
-        (to, other): (Slot, Slot),
+        to: Slot,
         (code, sine_hz): (u8, u16),
         volume: u8,
         mode: ToneMode,
@@ -198,12 +206,12 @@ impl Worker {
             mode,
             sine_hz,
         };
-        self.start_tones(call, to, other, tones, true);
+        self.start_tones(call, to, tones, true);
     }
 
-    /// Play `tones` from slot `other` towards slot `to` (DTMF delay).
-    pub(super) fn tones_to(&mut self, call: CallId, (to, other): (Slot, Slot), tones: Tones) {
-        self.start_tones(call, to, other, tones, false);
+    /// Play `tones` towards slot `to` (DTMF delay).
+    pub(super) fn tones_to(&mut self, call: CallId, to: Slot, tones: Tones) {
+        self.start_tones(call, to, tones, false);
     }
 
     /// The key held towards slot `to` was released: it ends now (at least
@@ -214,21 +222,39 @@ impl Worker {
             .iter_mut()
             .filter(|t| t.slot == to && t.live)
         {
-            t.tones.duration_ms = t.elapsed_ms.div_ceil(20).max(2) * 20;
-            t.live = false;
+            t.release();
         }
     }
 
-    fn start_tones(&mut self, call: CallId, to: Slot, other: Slot, tones: Tones, live: bool) {
+    /// The key held towards slot `to` is still held at `now`.
+    pub(super) fn live_tone_heard(&mut self, to: Slot, now: u64) {
+        for t in self
+            .tone_plays
+            .iter_mut()
+            .filter(|t| t.slot == to && t.live)
+        {
+            t.heard_ms = t.heard_ms.map(|_| now);
+        }
+    }
+
+    /// The key held towards slot `to` ends only when told to (one played
+    /// later than it was pressed).
+    pub(super) fn live_tone_keep(&mut self, to: Slot) {
+        for t in self
+            .tone_plays
+            .iter_mut()
+            .filter(|t| t.slot == to && t.live)
+        {
+            t.heard_ms = None;
+        }
+    }
+
+    fn start_tones(&mut self, call: CallId, to: Slot, tones: Tones, live: bool) {
         if tones.codes.is_empty() {
             return;
         }
         self.tone_plays.retain(|t| t.slot != to);
-        self.hold.start(Kind::Keys, to.index());
-        if let Some(b) = self.blocked.get_mut(other) {
-            *b |= BLOCK_PLAY;
-        }
-        self.refresh_offload(call);
+        self.start_play(Kind::Keys, to);
         let now = self.now_ms();
         if let Some(s) = self.play_streams.get_mut(to)
             && s.is_none()
@@ -252,7 +278,6 @@ impl Worker {
         self.tone_plays.push(TonePlayback {
             call,
             slot: to,
-            other,
             tones,
             key: 0,
             elapsed_ms: 0,
@@ -260,6 +285,7 @@ impl Worker {
             event_ts,
             next_ms,
             live,
+            heard_ms: live.then_some(now),
             coder,
         });
     }
@@ -272,10 +298,14 @@ impl Worker {
                 k += 1;
                 continue;
             }
+            let t = &mut self.tone_plays[k];
+            if t.live && t.heard_ms.is_some_and(|h| now > h + LOST_MS) {
+                t.release();
+            }
             if self.tone_plays[k].key >= self.tone_plays[k].tones.codes.len() {
                 let t = self.tone_plays.swap_remove(k);
                 // An announcement to the same slot keeps the hold.
-                self.end_play(Kind::Keys, t.slot, t.other, t.call);
+                self.end_play(Kind::Keys, t.slot);
                 continue;
             }
             let slot = self.tone_plays[k].slot;
@@ -283,7 +313,7 @@ impl Worker {
             let per_ms = self.tone_plays[k].clock() / 1000;
             let Some(Some(s)) = self.play_streams.get_mut(slot) else {
                 let t = self.tone_plays.swap_remove(k);
-                self.end_play(Kind::Keys, t.slot, t.other, t.call);
+                self.end_play(Kind::Keys, t.slot);
                 continue;
             };
             s.advance(due, per_ms.max(1));

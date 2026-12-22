@@ -337,7 +337,7 @@ impl Worker {
                     .flatten()
                     .and_then(|l| l.latch.target())
             );
-            self.refresh_offload(call);
+            self.refresh_senders(rtp);
             let now = self.now_ms();
             self.start_dtls_clients(now, &[rtp, rtp.rtcp()]);
         }

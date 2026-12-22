@@ -30,10 +30,12 @@ const STATES: &[&str] = &[
     "rtpflux-ckpt",
     "rtpflux-created",
     "rtpflux-from-offer",
+    "rtpflux-published",
 ];
 
 /// A relay keeping its state in `state`, on 64 ports of its own (the
-/// same ones for the same state, so a restart finds its calls' ports free
+/// same ones for the same state, outside the ephemeral range other tests'
+/// sockets come from, so a restart finds its calls' ports free
 /// while other tests run; fixed per test, as a test runner may run each
 /// test in a process of its own).
 fn control(state: &std::path::Path) -> Control {
@@ -52,7 +54,7 @@ fn control(state: &std::path::Path) -> Control {
         .iter()
         .position(|s| *s == name)
         .expect("the state's name in STATES");
-    let min = 49_000 + 64 * u16::try_from(block).unwrap();
+    let min = 62_000 + 64 * u16::try_from(block).unwrap();
     let toml = format!(
         r#"
         [[interface]]
@@ -491,15 +493,15 @@ fn blocking_recording_and_announcements_survive_a_restart() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A relay on ports 49800-49863 keeping its state in `state`.
+/// A relay on ports 62800-62863 keeping its state in `state`.
 fn control_at(state: &std::path::Path) -> Control {
     let toml = r#"
         [[interface]]
         name = "lo"
         address = "127.0.0.1"
         [ports]
-        min = 49800
-        max = 49863
+        min = 62800
+        max = 62863
         [sessions]
         max = 8
         [runtime]
@@ -1460,6 +1462,61 @@ fn a_party_created_from_its_offer_survives_a_restart() {
         caller.recv_from(&mut buf).is_ok(),
         "the caller hears the server"
     );
+    drop(c);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A `publish`ed dialog has no to-tag, but it was answered: after a restart
+/// it does not wait for an answer (and end without one). `silence media`
+/// alone is a change to save.
+#[test]
+fn a_published_dialog_outlives_the_offer_timeout_after_a_restart() {
+    let dir = std::env::temp_dir().join(format!("rtpflux-published-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.json");
+    let start = || {
+        let mut c = control(&state);
+        c.set_offer_timeout(Duration::from_secs(1));
+        c
+    };
+    let mut c = start();
+    let a = endpoint();
+    let sdp = format!(
+        "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
+         m=audio {} RTP/AVP 0\r\na=sendonly\r\n",
+        a.local_addr().unwrap().port()
+    );
+    let publish = request(
+        "p",
+        &[
+            ("command", b"publish"),
+            ("call-id", b"published-1"),
+            ("from-tag", b"a"),
+            ("sdp", sdp.as_bytes()),
+        ],
+    );
+    let _ = sdp_of(c.handle(&publish).unwrap());
+    c.save();
+    let before = std::fs::read(&state).unwrap();
+    let silence = request(
+        "s",
+        &[
+            ("command", b"silence media"),
+            ("call-id", b"published-1"),
+            ("from-tag", b"a"),
+        ],
+    );
+    let _ = sdp_of(c.handle(&silence).unwrap());
+    c.save();
+    assert_ne!(std::fs::read(&state).unwrap(), before, "saved");
+    drop(c);
+    std::thread::sleep(Duration::from_millis(200));
+    let mut c = start();
+    assert_eq!(c.restore(), 1);
+    std::thread::sleep(Duration::from_secs(2));
+    c.prune_ended();
+    let query = request("q", &[("command", b"query"), ("call-id", b"published-1")]);
+    let _ = sdp_of(c.handle(&query).unwrap());
     drop(c);
     std::fs::remove_dir_all(&dir).unwrap();
 }

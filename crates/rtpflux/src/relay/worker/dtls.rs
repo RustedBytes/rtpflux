@@ -6,12 +6,32 @@ use super::*;
 
 /// How often a DTLS client resends its first flight while unanswered.
 pub(super) const DTLS_RETRY_MS: u64 = 1_000;
+/// How long the same first flight is resent before a new handshake starts
+/// (the engine gives one 40 s in all).
+const DTLS_RENEW_MS: u64 = 15_000;
 
 /// The DTLS association of one leg.
 pub(super) struct DtlsLeg {
     pub(super) side: DtlsSide,
     pub(super) assoc: Option<Association>,
     pub(super) started_ms: u64,
+    /// A client's first flight, resent as it is until the peer answers:
+    /// a slow peer's answer is always to the handshake there is.
+    hello: Vec<Vec<u8>>,
+    /// When it was sent last.
+    sent_ms: u64,
+}
+
+impl DtlsLeg {
+    pub(super) fn new(side: DtlsSide, now: u64) -> Self {
+        DtlsLeg {
+            side,
+            assoc: None,
+            started_ms: now,
+            hello: Vec::new(),
+            sent_ms: now,
+        }
+    }
 }
 
 /// The worker tables a DTLS datagram touches.
@@ -108,7 +128,12 @@ impl DtlsTables<'_> {
                 }
             }
         }
-        let Some(assoc) = leg.assoc.as_mut() else {
+        // The peer answers: from here on the engine resends what is lost.
+        if packet.first() == Some(&22) {
+            leg.hello = Vec::new();
+        }
+        // (One that failed was reported when it did.)
+        let Some(assoc) = leg.assoc.as_mut().filter(|a| !a.failed()) else {
             return;
         };
         let progress = assoc.receive(packet);
@@ -122,8 +147,9 @@ impl DtlsTables<'_> {
 }
 
 impl Worker {
-    /// Start (or restart, when unanswered) the handshakes in which the
-    /// relay is the DTLS client, towards each leg's current peer address.
+    /// Start the handshakes in which the relay is the DTLS client, towards
+    /// each leg's current peer address, and drive those going on: an
+    /// unanswered first flight is sent again, and the engine's timers run.
     pub(super) fn start_dtls_clients(&mut self, now: u64, slots: &[Slot]) {
         for &slot in slots {
             let Some(Some(leg)) = self.dtls.get_mut(slot) else {
@@ -132,31 +158,68 @@ impl Worker {
             if leg.side.role != Role::Client {
                 continue;
             }
-            let due = match &leg.assoc {
-                None => true,
-                Some(a) => a.handshaking() && now.saturating_sub(leg.started_ms) >= DTLS_RETRY_MS,
-            };
             let target = self
                 .legs
                 .get(slot)
                 .copied()
                 .flatten()
                 .and_then(|l| l.latch.target());
-            let (true, Some(dst)) = (due, target) else {
+            let Some(dst) = target else {
                 continue;
             };
+            let unanswered = !leg.hello.is_empty();
+            match &leg.assoc {
+                Some(a) if !a.handshaking() => continue,
+                Some(_) if !unanswered => {
+                    let mut t = self.dtls_tables();
+                    t.flush(slot, dst);
+                    let over = t
+                        .dtls
+                        .get_mut(slot)
+                        .and_then(Option::as_mut)
+                        .filter(|l| l.assoc.as_ref().is_some_and(Association::failed));
+                    // It fell silent midway: from the start next time.
+                    if let Some(l) = over {
+                        l.assoc = None;
+                        t.install(slot, Progress::Failed, None);
+                    }
+                    let done = t.done;
+                    self.report_dtls(done);
+                    continue;
+                }
+                Some(_) if now.saturating_sub(leg.started_ms) < DTLS_RENEW_MS => {
+                    if now.saturating_sub(leg.sent_ms) >= DTLS_RETRY_MS {
+                        leg.sent_ms = now;
+                        if let Some(Some(sock)) = self.sockets.get(slot) {
+                            for d in &leg.hello {
+                                let _ = sock.send_to(d, dst);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             // A field apart from `self.dtls`: borrowed, not cloned.
             match Association::new(&self.identity, Role::Client, leg.side.remote) {
-                Ok(a) => {
+                Ok(mut a) => {
+                    leg.hello = a.take_output();
                     leg.assoc = Some(a);
                     leg.started_ms = now;
+                    leg.sent_ms = now;
                 }
                 Err(e) => {
                     log::warn!("dtls: {e}");
                     continue;
                 }
             }
-            self.dtls_tables().flush(slot, dst);
+            if let Some(Some(sock)) = self.sockets.get(slot) {
+                for d in &leg.hello {
+                    if let Err(e) = sock.send_to(d, dst) {
+                        log::debug!("dtls: send to {dst}: {e}");
+                    }
+                }
+            }
         }
     }
 

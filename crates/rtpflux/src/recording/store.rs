@@ -332,8 +332,8 @@ impl Store {
     /// Keep the finished recording's `files` (of the recording `meta`
     /// describes): nothing to do locally; with S3, upload each (and remove
     /// the uploaded local copies unless they are kept), then queue the
-    /// webhook's notification if one is set. Returns the files left on the
-    /// local disk.
+    /// webhook's notification if one is set. Returns the files that were
+    /// not uploaded (locally: all of them).
     #[must_use]
     pub fn keep(&self, files: &[PathBuf], meta: &super::convert::Meta) -> Vec<PathBuf> {
         match self {
@@ -558,23 +558,17 @@ pub mod s3 {
             Ok(sent)
         }
 
-        /// Remove the uploaded `file` unless it is kept; whether it is
-        /// still on the local disk.
-        fn stays(&self, file: &std::path::Path) -> bool {
-            if self.keep_local {
-                return true;
-            }
-            match std::fs::remove_file(file) {
-                Ok(()) => false,
-                Err(e) => {
-                    log::warn!("recording: removing {}: {e}", file.display());
-                    true
-                }
+        /// Remove the uploaded `file` unless it is kept.
+        fn clean_up(&self, file: &std::path::Path) {
+            if !self.keep_local
+                && let Err(e) = std::fs::remove_file(file)
+            {
+                log::warn!("recording: removing {}: {e}", file.display());
             }
         }
 
-        /// Store `files` where the resolver says: the files left on the
-        /// local disk, or none when they are to go to the configured bucket
+        /// Store `files` where the resolver says: the files not uploaded,
+        /// or `None` when they are to go to the configured bucket
         /// (the resolver said so, or it or its storage failed and
         /// `on_failure` is `default`).
         fn keep_resolved(
@@ -614,7 +608,10 @@ pub mod s3 {
                             event.storage = answer.storage;
                             n.notify(event);
                         }
-                        return Some(files.iter().filter(|f| self.stays(f)).cloned().collect());
+                        for f in files {
+                            self.clean_up(f);
+                        }
+                        return Some(Vec::new());
                     }
                     Err(why) => (answer.bucket, why),
                 },
@@ -644,7 +641,8 @@ pub mod s3 {
         /// Upload each of `files` (where the resolver says, if one is set);
         /// remove the uploaded ones unless they are kept; then queue the
         /// webhook's notification of what was uploaded (if anything was,
-        /// and a webhook is set). Returns the files left on the local disk.
+        /// and a webhook is set). Returns the files not uploaded, whether or
+        /// not the uploaded ones are kept on the local disk.
         #[must_use]
         pub fn keep(
             &self,
@@ -652,11 +650,11 @@ pub mod s3 {
             meta: &crate::recording::convert::Meta,
         ) -> Vec<PathBuf> {
             if let Some(r) = &self.resolver
-                && let Some(left) = self.keep_resolved(r, files, meta)
+                && let Some(missing) = self.keep_resolved(r, files, meta)
             {
-                return left;
+                return missing;
             }
-            let mut left = Vec::new();
+            let mut missing = Vec::new();
             let (mut uploaded, mut not_uploaded) = (Vec::new(), Vec::new());
             let mut list = Vec::new();
             for f in files {
@@ -676,16 +674,16 @@ pub mod s3 {
                             f.display(),
                             self.bucket.name()
                         );
-                        if self.stays(f) {
-                            left.push(f.clone());
-                        }
+                        self.clean_up(f);
                     }
                     Err(e) => {
-                        log::warn!("recording: uploading {}: {e}; kept locally", f.display());
-                        let entry = listed(f, None, size, Some(e.to_string()));
+                        // Cleaned: an error may name the presigned URL.
+                        let why = activity::clean_error(&e.to_string());
+                        log::warn!("recording: uploading {}: {why}; kept locally", f.display());
+                        let entry = listed(f, None, size, Some(why));
                         not_uploaded.push(entry.name.clone());
                         list.push(entry);
-                        left.push(f.clone());
+                        missing.push(f.clone());
                     }
                 }
             }
@@ -703,7 +701,7 @@ pub mod s3 {
                     not_uploaded,
                 ));
             }
-            left
+            missing
         }
     }
 
@@ -920,6 +918,43 @@ mod tests {
             std::slice::from_ref(&wav)
         );
         assert!(wav.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Files kept after their upload (`keep_local`) are uploaded all the
+    /// same: none is returned as not uploaded, in the default bucket or a
+    /// resolved one.
+    #[cfg(feature = "s3")]
+    #[test]
+    fn kept_local_copies_count_as_uploaded() {
+        let (dir, files) = recorded("keep-local");
+        let (endpoint, _puts, server) = fake_s3(vec![200, 200, 200, 200]);
+        let (url, _asked, resolver_server) = answering(vec![(200, two_targets(&endpoint))]);
+        let config = S3Config {
+            bucket: "rec".to_owned(),
+            region: "eu-west-1".to_owned(),
+            endpoint: Some(endpoint),
+            path_style: true,
+            keep_local: true,
+            ..S3Config::default()
+        };
+        let store = || {
+            s3::S3Store::new(&config, rusty_s3::Credentials::new("k", "s"))
+                .unwrap()
+                .with_root(&dir)
+        };
+        assert_eq!(store().keep(&files, &meta()), Vec::<PathBuf>::new());
+        let resolver = crate::recording::resolver::ResolverConfig {
+            url,
+            ..Default::default()
+        };
+        let resolved = store().with_resolver(crate::recording::resolver::Resolver::with_secret(
+            &resolver, None,
+        ));
+        assert_eq!(resolved.keep(&files, &meta()), Vec::<PathBuf>::new());
+        server.join().unwrap();
+        resolver_server.join().unwrap();
+        assert!(files.iter().all(|f| f.exists()), "kept");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

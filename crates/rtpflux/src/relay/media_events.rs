@@ -97,6 +97,8 @@ pub enum MediaEventKind {
     RecordingDone {
         file: Option<String>,
         uploaded: Option<bool>,
+        /// The file its packets were recorded in (`None`: a mixer's).
+        source: Option<String>,
         /// A mixer recording's per-participant tracks: (endpoint id,
         /// file).
         tracks: Vec<(String, String)>,

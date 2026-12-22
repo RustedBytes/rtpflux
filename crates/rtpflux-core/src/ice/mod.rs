@@ -548,8 +548,14 @@ impl Agent {
             return Some(len);
         };
         let id = pair.id;
+        // Nominated long after its check succeeded: only the target's
+        // consent is kept up, so this pair's has run out (RFC 7675). It is
+        // checked again, and nominated once that succeeds.
+        let stale = c.use_candidate
+            && !pair.nominated
+            && self.now >= pair.ok_ms.saturating_add(consent::EXPIRY_MS);
         match pair.state {
-            PairState::Succeeded => {}
+            PairState::Succeeded if !stale => {}
             PairState::InProgress => {
                 for t in self
                     .txns
@@ -595,6 +601,7 @@ impl Agent {
     }
 
     /// A response (RFC 8445 §7.2.5).
+    #[allow(clippy::too_many_lines)] // One response, each outcome in turn.
     fn on_response(&mut self, component: u8, src: SocketAddr, msg: &[u8]) {
         let Some(tid) = stun::response_tid(msg) else {
             return;
@@ -677,6 +684,11 @@ impl Agent {
                     && let Some(p) = self.pairs.get_mut(k)
                 {
                     p.nominating = false;
+                }
+                // A consent lost with none of these pairs bound was that of
+                // the target from before a restart: this pair has its own.
+                if self.consent.at(comp).flatten().is_none() {
+                    self.lost.set(comp, false);
                 }
                 // A valid pair replaces the target kept from before a restart.
                 self.prev.set(comp, None);
@@ -1203,6 +1215,10 @@ impl Agent {
         if self.role == Role::Controlling {
             for c in 1..=self.components {
                 if let Some(t) = self.first_valid.at(c).flatten()
+                    && self
+                        .pairs
+                        .iter()
+                        .any(|p| p.component == c && p.state == PairState::Succeeded)
                     && !self
                         .pairs
                         .iter()
@@ -1214,13 +1230,15 @@ impl Agent {
         }
         // A consent binding starts at the first poll after a pair is valid.
         if (1..=self.components).any(|c| {
-            self.target_pair(c).is_some_and(|k| {
-                let id = self.pairs.get(k).map(|p| p.id);
-                self.consent
-                    .at(c)
-                    .flatten()
-                    .is_none_or(|b| Some(b.pair) != id)
-            })
+            // (None starts once consent is lost.)
+            !self.lost.at(c).unwrap_or(true)
+                && self.target_pair(c).is_some_and(|k| {
+                    let id = self.pairs.get(k).map(|p| p.id);
+                    self.consent
+                        .at(c)
+                        .flatten()
+                        .is_none_or(|b| Some(b.pair) != id)
+                })
         }) {
             at(self.now);
         }

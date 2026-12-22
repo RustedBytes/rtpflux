@@ -208,12 +208,30 @@ impl Control {
         }))
     }
 
-    /// `recovery.report`.
-    pub(super) fn native_recovery(&self) -> Json {
+    /// `recovery.report`: what is of `tenant`.
+    pub(super) fn native_recovery(&self, tenant: &str) -> Json {
         let n = &self.native;
+        let mine = |t: Option<&str>| t == Some(tenant);
+        let of_endpoint = |id: &str| n.endpoints.get(id).map(|e| e.tenant.as_str());
+        let restored: Vec<&String> = (n.restored.iter())
+            .filter(|id| mine(of_endpoint(id)))
+            .collect();
+        let mixers: Vec<u32> = (n.restored_mixers.iter().copied())
+            .filter(|id| mine(n.mixers.get(id).map(|(t, _)| t.as_str())))
+            .collect();
+        let recordings: Vec<&String> = (n.restored_mixer_recordings.iter())
+            .filter(|id| mine(n.recordings.get(*id).map(|r| r.tenant.as_str())))
+            .collect();
+        let routers: Vec<u32> = (n.restored_routers.iter().copied())
+            .filter(|id| mine(n.routers.get(id).map(|r| r.plan.tenant.as_str())))
+            .collect();
+        let lost: Vec<&Json> = (n.lost.iter())
+            .filter(|l| mine(l["tenant"].as_str()))
+            .collect();
         let unknown: Vec<Json> = n
             .ledger
             .unknown()
+            .filter(|(t, _, _)| mine(Some(t)))
             .map(|(tenant, key, e)| {
                 json!({"tenant": tenant, "idempotency_key": key, "op": e.op, "resources": e.resources})
             })
@@ -221,11 +239,11 @@ impl Control {
         json!({
             "boot_id": n.boot_id,
             "previous_boot_id": n.previous_boot,
-            "restored_endpoints": n.restored,
-            "restored_mixers": n.restored_mixers,
-            "restored_mixer_recordings": n.restored_mixer_recordings,
-            "restored_routers": n.restored_routers,
-            "lost": n.lost,
+            "restored_endpoints": restored,
+            "restored_mixers": mixers,
+            "restored_mixer_recordings": recordings,
+            "restored_routers": routers,
+            "lost": lost,
             "unknown_operations": unknown,
             "durable": n.ledger.durable(),
         })
@@ -268,10 +286,12 @@ impl Control {
     }
 
     /// A recording of `subject` ended: its record updated (completed with
-    /// `file`, or failed with `failure`); its id.
+    /// `file`, or failed with `failure`); its id. `source`: the file its
+    /// packets were recorded in, which says which recording it is.
     pub(super) fn recording_ended(
         &mut self,
         subject: &Subject,
+        source: Option<&str>,
         file: Option<&String>,
         uploaded: Option<bool>,
         failure: Option<&String>,
@@ -287,10 +307,19 @@ impl Control {
             }
             Subject::Leg(..) | Subject::Recording(_) | Subject::Router(_) => return None,
         };
-        // Its endpoint's, or (destroyed) its last one not finished.
-        let id = match self.native.endpoints.get(&tag) {
-            Some(ep) => ep.recording.clone()?,
-            None => self
+        // The one recorded in that file (another may have begun since); else
+        // its endpoint's, or (destroyed) its last one not finished.
+        let by_source = source.and_then(|f| {
+            self.native
+                .recordings
+                .values()
+                .find(|r| r.endpoint_id == tag && r.sources.iter().any(|s| s == f))
+                .map(|r| r.id.clone())
+        });
+        let id = match (by_source, self.native.endpoints.get(&tag)) {
+            (Some(id), _) => id,
+            (None, Some(ep)) => ep.recording.clone()?,
+            (None, None) => self
                 .native
                 .recordings
                 .values()
@@ -396,6 +425,7 @@ impl Control {
             .filter_map(|e| Some((e.id.clone(), e.playback.as_ref()?.0.clone())))
             .collect();
         for (ep, pb) in playing {
+            let tenant = (self.native.endpoints.get(&ep)).map(|e| e.tenant.clone());
             if !self.plays_to(&ep) {
                 if let Some(e) = self.native.endpoints.get_mut(&ep) {
                     e.playback = None;
@@ -403,7 +433,8 @@ impl Control {
                 self.native
                     .lost
                     .push(json!({"kind": "playback", "playback_id": pb,
-                    "endpoint_id": ep, "reason": "an announcement from a blob is not restored"}));
+                    "tenant": tenant, "endpoint_id": ep,
+                    "reason": "an announcement from a blob is not restored"}));
             }
         }
     }
@@ -420,7 +451,7 @@ impl Control {
             .any(|((call, _), _)| {
                 self.extras
                     .get(&call)
-                    .is_some_and(|x| x.playing.iter().any(Option::is_some))
+                    .is_some_and(|x| (0..2).any(|i| x.plays(i, super::unix_ms())))
             })
     }
 }
@@ -444,6 +475,7 @@ mod tests {
             pauses: Vec::new(),
             mixer_id: None,
             mix: None,
+            sources: Vec::new(),
         }
     }
 

@@ -133,10 +133,7 @@ async fn run(config: Arc<Config>, mut jobs: mpsc::Receiver<Job>) {
     let mut backoff = config.backoff_min;
     loop {
         let (reader, mut writer) = match open(&config).await {
-            Ok(rw) => {
-                backoff = config.backoff_min;
-                rw
-            }
+            Ok(rw) => rw,
             Err(e) => {
                 log::debug!("rtpflux-client: connect: {e}; again in {backoff:?}");
                 // Waiting requests whose deadline passed (or that were
@@ -175,6 +172,10 @@ async fn run(config: Arc<Config>, mut jobs: mpsc::Receiver<Job>) {
                 }
                 frame = frames.recv() => {
                     let Some(v) = frame else { break false };
+                    // It answers: the next loss is a new one. (Connecting
+                    // alone says nothing: a relay with no connection to
+                    // spare accepts, then closes.)
+                    backoff = config.backoff_min;
                     if let Some(id) = v.get("operation_id").and_then(Value::as_str)
                         && let Some(tx) = pending.remove(id)
                     {
@@ -195,7 +196,12 @@ async fn run(config: Arc<Config>, mut jobs: mpsc::Receiver<Job>) {
         if closed {
             return;
         }
-        log::debug!("rtpflux-client: connection lost; reconnecting");
+        log::debug!("rtpflux-client: connection lost; again in {backoff:?}");
+        tokio::select! {
+            () = tokio::time::sleep(backoff) => {}
+            () = jobs.closed_or_none() => return,
+        }
+        backoff = next_backoff(backoff, &config);
     }
 }
 

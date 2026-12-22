@@ -344,6 +344,9 @@ fn decisions_follow_the_flags() {
     assert_eq!(decide(&a, Some(8)), Decision::Drop);
     a.flags = flags::DROP;
     assert_eq!(decide(&a, Some(101)), Decision::Drop);
+    // Muxed RTCP (a receiver report, PLI) is not media.
+    assert_eq!(decide(&a, Some(201)), Decision::Up);
+    assert_eq!(decide(&a, Some(206)), Decision::Up);
     // Recording changes nothing of the decision.
     a.flags = flags::RECORD;
     assert_eq!(decide(&a, Some(0)), Decision::Forward);

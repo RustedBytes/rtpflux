@@ -124,6 +124,7 @@ impl Control {
             call_id: state::hex(&key.0),
             from_tag: state::hex(&key.1),
             to_tag: s.to_tag.as_deref().map(state::hex),
+            answered: s.answered,
             created: s.created,
             dir: s.dir.map(InterfaceId::get),
             media,
@@ -401,6 +402,12 @@ impl Control {
         if let Err(e) = self.native.tombs_to_disk() {
             log::warn!("state: tombstones: {e}");
         }
+        // The outcomes replayed from the old journal files are on the disk
+        // before those files go.
+        if let Err(e) = self.native.ledger.sync() {
+            log::error!("ledger: syncing before the journal: {e}; the state is written whole");
+            return;
+        }
         let mut snap = self.snapshot_with(false);
         snap.journal_gen = generation;
         let begun = snap
@@ -519,7 +526,7 @@ impl Control {
                     .native
                     .endpoints
                     .get(&id)
-                    .map(super::native::saved_endpoint);
+                    .map(|e| super::native::saved_endpoint(e, self.native.ivr.get(&id)));
                 (id, e)
             })
             .collect();
@@ -604,6 +611,15 @@ impl Control {
                 self.stats
                     .state_write_failures
                     .fetch_add(1, Ordering::Relaxed);
+                // The records kept for the next write do not grow without
+                // end: past the size, a snapshot is tried instead.
+                if self
+                    .journal
+                    .as_ref()
+                    .is_some_and(journal::Journal::wants_compacting)
+                {
+                    self.journal_compact(false);
+                }
                 return Err(e);
             }
         }
@@ -913,7 +929,8 @@ impl Control {
             }
         }
         // An offer never answered waits for its answer again.
-        if to_tag.is_none() {
+        let answered = s.answered || to_tag.is_some();
+        if !answered {
             for st in made(&states, &fresh).iter().flatten() {
                 let id = st.ports.id;
                 Self::logged(
@@ -938,6 +955,7 @@ impl Control {
             created: s.created,
             generation: self.new_generation(),
             to_tag,
+            answered,
             dir: s.dir.map(InterfaceId::new),
             media: states,
             sdps: restored_sdps(s),

@@ -241,9 +241,11 @@ impl Control {
         opt.strict_source |= self.strict_source;
         Self::check_formats(session, super::base_tag(&key.1), media)?;
         self.check_family(dir[1], media, &opt)?;
+        super::offer::check_media_address(&self.interfaces[dir[0].get()], &opt)?;
         Ok((dir, opt))
     }
 
+    #[allow(clippy::too_many_lines)] // One request, step by step.
     pub(super) fn answer(&mut self, req: &Dict<'_>) -> Result<usize, Error> {
         let plain = (
             required(req, "call-id")?.to_vec(),
@@ -334,17 +336,25 @@ impl Control {
             }
             w => w,
         };
-        if written.is_ok() {
-            self.apply_echo(&states, opt.media_echo, false);
+        if written.is_err() {
+            // An answer nobody gets changes nothing.
+            let before: Vec<MediaState> = self
+                .sessions
+                .get(&key)
+                .map_or_else(Vec::new, |s| s.media.iter().flatten().copied().collect());
+            self.undo_answer(&before);
+            self.keep_checkpoint = false;
+            return written;
         }
+        self.apply_echo(&states, opt.media_echo, false);
         self.store_answer(&key, states, (req.get_bytes(b"to-tag"), sdp), versions);
         // (The native API's remote re-offer keeps it until its commit.)
         let keep = std::mem::take(&mut self.keep_checkpoint);
-        if written.is_ok() && !keep {
+        if !keep {
             self.commit_checkpoint(&key);
         }
         // (A dialog under a pair key stays there.)
-        if written.is_ok() && key != plain && super::parties::peer_of_key(&key.1).is_none() {
+        if key != plain && super::parties::peer_of_key(&key.1).is_none() {
             self.promote(&plain, &key);
         }
         written
@@ -450,6 +460,7 @@ impl Control {
         }
         if let Some(session) = self.sessions.get_mut(key) {
             session.media = states;
+            session.answered = true;
             // Without a to-tag (the docs require one), keep the known one.
             if let Some(t) = to_tag {
                 session.to_tag = Some(t.to_vec());

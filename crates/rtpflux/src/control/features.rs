@@ -233,7 +233,7 @@ impl Control {
             if self
                 .extras
                 .get(&id)
-                .is_some_and(|x| x.playing[leg.index()].is_some())
+                .is_some_and(|x| x.plays(leg.index(), super::unix_ms()))
             {
                 return Err(Error::Request(RequestError::AnnouncementPlaying));
             }

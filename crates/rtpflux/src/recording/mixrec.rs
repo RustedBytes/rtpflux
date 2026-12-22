@@ -590,6 +590,17 @@ fn convert_one(
     }
 }
 
+/// The files of `spool` converted before a restart to `out`: still to be
+/// stored (one that was, and is not kept locally, is not there any more).
+fn made_before(spool: &Path, out: &Path) -> Vec<PathBuf> {
+    let json = spool.with_extension("json");
+    let mut files = vec![out.to_owned()];
+    if json.exists() {
+        files.push(json);
+    }
+    files
+}
+
 /// Convert every section of `job` (and its tracks), keep the files in
 /// `store`, and report the outcome as recording `job.recording_id`'s: the
 /// first section's file, the tracks', whether all was uploaded, and what
@@ -620,7 +631,10 @@ pub(super) fn run<'env>(
                 keep.push(json);
                 audio.push(out);
             }
-            Converted::Before(out) => audio.push(out),
+            Converted::Before(out) => {
+                keep.extend(made_before(spool, &out));
+                audio.push(out);
+            }
             Converted::Nothing => {}
             Converted::Failed(e) => errors.push(e),
         }
@@ -641,15 +655,18 @@ pub(super) fn run<'env>(
                 keep.push(json);
                 tracks.push((endpoint.clone(), out.display().to_string()));
             }
-            Converted::Before(out) => tracks.push((endpoint.clone(), out.display().to_string())),
+            Converted::Before(out) => {
+                keep.extend(made_before(spool, &out));
+                tracks.push((endpoint.clone(), out.display().to_string()));
+            }
             Converted::Nothing => {}
             Converted::Failed(e) => errors.push(e),
         }
     }
     let (meta, recording_id) = (conversion.meta.clone(), job.recording_id.clone());
     uploads.run(move || {
-        let left = store.keep(&keep, &meta);
-        let uploaded = store.uploads().then_some(left.is_empty());
+        let missing = store.keep(&keep, &meta);
+        let uploaded = store.uploads().then_some(missing.is_empty());
         let Some(ev) = events else {
             return;
         };
@@ -660,6 +677,7 @@ pub(super) fn run<'env>(
                 MediaEventKind::RecordingDone {
                     file: Some(first.display().to_string()),
                     uploaded,
+                    source: None,
                     tracks,
                     errors,
                 },

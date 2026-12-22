@@ -21,6 +21,9 @@ pub type Shared = Arc<RwLock<Vec<Option<IpAddr>>>>;
 /// How often the addresses are asked for again.
 pub const REFRESH: Duration = Duration::from_secs(300);
 
+/// … and again after no answer.
+const RETRY: Duration = Duration::from_secs(30);
+
 /// The address `server` (`host:port`) sees a datagram from `local` come
 /// from; `None` without an answer in about `timeout`.
 #[must_use]
@@ -59,29 +62,33 @@ pub fn spawn(server: String, interfaces: Vec<Interface>, shared: Shared) -> std:
     std::thread::Builder::new()
         .name("rtpflux-stun".to_owned())
         .spawn(move || {
+            let mut known: Vec<Option<IpAddr>> = vec![None; interfaces.len()];
             loop {
+                let mut unanswered = false;
                 let found: Vec<Option<IpAddr>> = interfaces
                     .iter()
-                    .map(|i| {
+                    .zip(&known)
+                    .map(|(i, before)| {
                         if i.advertise.is_some() {
                             return None;
                         }
                         let a = discover(&server, i.address, Duration::from_secs(3));
-                        match a {
-                            Some(a) => {
-                                log::debug!("ice: interface {}: server-reflexive {a}", i.name);
-                            }
-                            None => {
-                                log::warn!("ice: interface {}: no answer from {server}", i.name);
-                            }
+                        if let Some(a) = a {
+                            log::debug!("ice: interface {}: server-reflexive {a}", i.name);
+                        } else {
+                            unanswered = true;
+                            log::warn!("ice: interface {}: no answer from {server}", i.name);
                         }
-                        a
+                        // A refresh without an answer says nothing about
+                        // the address: the one known stays.
+                        a.or(*before)
                     })
                     .collect();
+                known.clone_from(&found);
                 if let Ok(mut s) = shared.write() {
                     *s = found;
                 }
-                std::thread::sleep(REFRESH);
+                std::thread::sleep(if unanswered { RETRY } else { REFRESH });
             }
         })
         .map(|_| ())

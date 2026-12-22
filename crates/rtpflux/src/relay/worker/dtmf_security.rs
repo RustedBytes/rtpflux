@@ -139,6 +139,7 @@ impl Worker {
             let (code, end) = (payload[0], payload[1] & 0x80 != 0);
             return self.secure_event(leg, (call, partner), (ts, code, end), payload_at, now);
         }
+        self.live_tone_heard(partner, now);
         self.secure_inband(leg, (call, partner), (at, len), now);
         false
     }
@@ -200,11 +201,13 @@ impl Worker {
                     if start.is_some() {
                         self.live_sound_start(
                             call,
-                            (partner, leg),
+                            partner,
                             what,
                             volume,
                             ToneMode::Inband { pt, codec },
                         );
+                    } else {
+                        self.live_tone_heard(partner, now);
                     }
                     if ends {
                         self.live_tone_end(partner);
@@ -291,13 +294,7 @@ impl Worker {
                     Action::Tone => ((SINE, hz), code),
                 };
                 s.inband = Some((replaced, action, now));
-                self.live_sound_start(
-                    call,
-                    (partner, leg),
-                    sound,
-                    volume,
-                    ToneMode::Inband { pt, codec },
-                );
+                self.live_sound_start(call, partner, sound, volume, ToneMode::Inband { pt, codec });
             }
             Change::End => {
                 let Some((code, action, started)) = s.inband.take() else {
@@ -369,7 +366,8 @@ impl Worker {
                 let volume = sec.plan.volume;
                 match what {
                     Delayed::Start(code) => {
-                        self.live_tone_start(call, partner, leg, code, volume, mode);
+                        self.live_tone_start(call, partner, code, volume, mode);
+                        self.live_tone_keep(partner);
                     }
                     Delayed::End => self.live_tone_end(partner),
                     Delayed::Key { code, ms } => {
@@ -381,7 +379,7 @@ impl Worker {
                             mode,
                             sine_hz: 0,
                         };
-                        self.tones_to(call, (partner, leg), tones);
+                        self.tones_to(call, partner, tones);
                     }
                 }
             }

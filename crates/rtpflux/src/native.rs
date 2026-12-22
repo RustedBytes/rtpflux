@@ -33,6 +33,8 @@ use std::time::{Duration, Instant};
 
 /// The largest message, either way.
 pub const MAX_MESSAGE: usize = 1 << 20;
+/// How long a TCP connection may take to authenticate.
+const AUTH_WITHIN: Duration = Duration::from_secs(10);
 /// Connections served at once, at most.
 pub const MAX_CONNECTIONS: usize = 64;
 /// How often a blocked thread looks at the stop flag.
@@ -105,6 +107,12 @@ pub trait Stream: Read + Write + Send + Sized + 'static {
     ///
     /// When the socket refuses.
     fn read_timeout(&self, t: Duration) -> std::io::Result<()>;
+    /// Wake a blocked write after `t`.
+    ///
+    /// # Errors
+    ///
+    /// When the socket refuses.
+    fn write_timeout(&self, t: Duration) -> std::io::Result<()>;
     /// Close both ways.
     fn close(&self);
 }
@@ -124,6 +132,9 @@ impl Stream for UnixStream {
     fn read_timeout(&self, t: Duration) -> std::io::Result<()> {
         self.set_read_timeout(Some(t))
     }
+    fn write_timeout(&self, t: Duration) -> std::io::Result<()> {
+        self.set_write_timeout(Some(t))
+    }
     fn close(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
     }
@@ -140,6 +151,9 @@ impl Stream for TcpStream {
     }
     fn read_timeout(&self, t: Duration) -> std::io::Result<()> {
         self.set_read_timeout(Some(t))
+    }
+    fn write_timeout(&self, t: Duration) -> std::io::Result<()> {
+        self.set_write_timeout(Some(t))
     }
     fn close(&self) {
         let _ = self.shutdown(std::net::Shutdown::Both);
@@ -333,6 +347,10 @@ pub fn serve_tcp(
     accept_loop(accept, link, Some(tokens), stop);
 }
 
+/// Connections' ids: one sequence for every listener, as the control thread
+/// knows a connection (and ends its subscriptions) by its id alone.
+static CONNECTION_IDS: AtomicU64 = AtomicU64::new(0);
+
 /// Accept connections from `accept` (`None`: refused) until `stop`.
 fn accept_loop<S: Stream>(
     mut accept: impl FnMut() -> std::io::Result<Option<S>>,
@@ -340,7 +358,6 @@ fn accept_loop<S: Stream>(
     tokens: Option<&Arc<TokenSet>>,
     stop: &Arc<AtomicBool>,
 ) {
-    let ids = AtomicU64::new(0);
     let open = Arc::new(AtomicUsize::new(0));
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     while !stop.load(Ordering::Relaxed) {
@@ -351,18 +368,21 @@ fn accept_loop<S: Stream>(
                     log::warn!("native: {MAX_CONNECTIONS} connections already; one refused");
                     continue;
                 }
-                let id = ids.fetch_add(1, Ordering::Relaxed) + 1;
-                let (link, stop, open) = (link.clone(), Arc::clone(stop), Arc::clone(&open));
+                let id = CONNECTION_IDS.fetch_add(1, Ordering::Relaxed) + 1;
+                let (link, stop, count) = (link.clone(), Arc::clone(stop), Arc::clone(&open));
                 let tokens = tokens.cloned();
                 open.fetch_add(1, Ordering::Relaxed);
                 match std::thread::Builder::new()
                     .name("rtpflux-native".to_owned())
                     .spawn(move || {
                         connection(stream, id, &link, tokens.as_deref(), &stop);
-                        open.fetch_sub(1, Ordering::Relaxed);
+                        count.fetch_sub(1, Ordering::Relaxed);
                     }) {
                     Ok(t) => threads.push(t),
-                    Err(e) => log::warn!("native: no thread for a connection: {e}"),
+                    Err(e) => {
+                        open.fetch_sub(1, Ordering::Relaxed);
+                        log::warn!("native: no thread for a connection: {e}");
+                    }
                 }
                 threads.retain(|t| !t.is_finished());
             }
@@ -378,9 +398,6 @@ fn accept_loop<S: Stream>(
     }
 }
 
-/// Read exactly `buf.len()` octets, waking every [`POLL`] to look at
-/// `stop`. `Ok(false)`: the peer closed (before the first octet), or the
-/// relay stops.
 /// The reply to a request the control thread did not answer: busy (not
 /// run, `exhausted`), or late (taken, its outcome unknown: `timeout`).
 fn unanswered(
@@ -404,15 +421,22 @@ fn unanswered(
     serde_json::to_vec(&r).unwrap_or_default()
 }
 
+/// Read exactly `buf.len()` octets, waking every [`POLL`] to look at
+/// `stop`. `Ok(false)`: the peer closed (before the first octet), or the
+/// relay stops. An error (`TimedOut`) past `until`.
 fn read_full<S: Stream>(
     stream: &mut S,
     buf: &mut [u8],
     stop: &AtomicBool,
+    until: Option<Instant>,
 ) -> std::io::Result<bool> {
     let mut got = 0;
     while got < buf.len() {
         if stop.load(Ordering::Relaxed) {
             return Ok(false);
+        }
+        if until.is_some_and(|t| Instant::now() >= t) {
+            return Err(ErrorKind::TimedOut.into());
         }
         match stream.read(&mut buf[got..]) {
             Ok(0) if got == 0 => return Ok(false),
@@ -424,6 +448,49 @@ fn read_full<S: Stream>(
         }
     }
     Ok(true)
+}
+
+/// Write all of `buf`, waking every [`POLL`] to look at `stop`: a client
+/// that does not read its replies does not hold up the relay's stop.
+fn write_full<S: Stream>(stream: &mut S, buf: &[u8], stop: &AtomicBool) -> std::io::Result<()> {
+    let mut sent = 0;
+    while let Some(rest) = buf.get(sent..).filter(|r| !r.is_empty()) {
+        match stream.write(rest) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => sent += n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(e);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// `reply` framed; one over [`MAX_MESSAGE`] (clients drop the connection at
+/// it, and every other request on it) is replaced by an error saying so.
+fn framed(mut reply: Vec<u8>) -> Vec<u8> {
+    if reply.len() > MAX_MESSAGE {
+        let operation_id = serde_json::from_slice::<serde_json::Value>(&reply)
+            .ok()
+            .and_then(|v| v.get("operation_id").cloned());
+        let message = format!(
+            "the reply ({} octets) is over the {MAX_MESSAGE}-octet message limit \
+             (the operation was run; page with inventory.list)",
+            reply.len()
+        );
+        log::warn!("native: {message}");
+        reply = serde_json::to_vec(&json!({"v": 1, "operation_id": operation_id, "ok": false,
+            "error": {"code": "internal", "message": message}}))
+        .unwrap_or_default();
+    }
+    let mut f = Vec::with_capacity(reply.len() + 4);
+    f.extend_from_slice(&u32::try_from(reply.len()).unwrap_or(u32::MAX).to_be_bytes());
+    f.extend_from_slice(&reply);
+    f
 }
 
 /// Whether `a` and `b` are equal, in time that does not depend on where
@@ -504,6 +571,7 @@ fn connection<S: Stream>(
     stop: &Arc<AtomicBool>,
 ) {
     let _ = stream.read_timeout(POLL);
+    let _ = stream.write_timeout(POLL);
     let peer = stream.peer();
     let mut token: Option<Fingerprint> = None;
     let Ok(writer) = stream.duplicate() else {
@@ -517,6 +585,7 @@ fn connection<S: Stream>(
     // write once the connection is gone.
     let _events_writer = {
         let writer = Arc::clone(&writer);
+        let stop = Arc::clone(stop);
         std::thread::Builder::new()
             .name("rtpflux-native-ev".to_owned())
             .spawn(move || {
@@ -524,7 +593,7 @@ fn connection<S: Stream>(
                     let Ok(mut w) = writer.lock() else {
                         return;
                     };
-                    if w.write_all(&frame).is_err() {
+                    if write_full(&mut *w, &frame, &stop).is_err() {
                         return;
                     }
                 }
@@ -536,10 +605,13 @@ fn connection<S: Stream>(
         tenant: None,
         peer: peer.clone(),
     };
+    let auth_by = tokens.map(|_| Instant::now() + AUTH_WITHIN);
     let mut failures = 0;
     let mut len = [0u8; 4];
     loop {
-        match read_full(&mut stream, &mut len, stop) {
+        // A connection nobody authenticated does not hold its place.
+        let until = auth_by.filter(|_| origin.tenant.is_none());
+        match read_full(&mut stream, &mut len, stop, until) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
@@ -553,7 +625,7 @@ fn connection<S: Stream>(
             break;
         }
         let mut body = vec![0u8; n];
-        match read_full(&mut stream, &mut body, stop) {
+        match read_full(&mut stream, &mut body, stop, until) {
             Ok(true) => {}
             _ => break,
         }
@@ -568,16 +640,11 @@ fn connection<S: Stream>(
             link.ask(body, origin.clone())
                 .unwrap_or_else(|why| unanswered(why, operation_id))
         };
-        let framed = {
-            let mut f = Vec::with_capacity(reply.len() + 4);
-            f.extend_from_slice(&u32::try_from(reply.len()).unwrap_or(u32::MAX).to_be_bytes());
-            f.extend_from_slice(&reply);
-            f
-        };
+        let reply = framed(reply);
         let Ok(mut w) = writer.lock() else {
             break;
         };
-        if w.write_all(&framed).is_err() || failures >= 3 {
+        if write_full(&mut *w, &reply, stop).is_err() || failures >= 3 {
             break;
         }
     }
@@ -589,6 +656,37 @@ fn connection<S: Stream>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_reply_becomes_an_error() {
+        let small = framed(br#"{"ok":true}"#.to_vec());
+        assert_eq!(&small[4..], br#"{"ok":true}"#);
+        let big = json!({"operation_id": "op-7", "ok": true, "result": "x".repeat(MAX_MESSAGE)});
+        let f = framed(serde_json::to_vec(&big).unwrap());
+        assert!(f.len() < 1024);
+        let v: serde_json::Value = serde_json::from_slice(&f[4..]).unwrap();
+        assert_eq!(
+            (&v["operation_id"], &v["ok"]),
+            (&json!("op-7"), &json!(false))
+        );
+    }
+
+    /// A peer that never reads: the write ends once the relay stops.
+    #[test]
+    fn a_write_ends_at_the_stop() {
+        let (mut ours, _peer) = UnixStream::pair().unwrap();
+        ours.set_write_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let t = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || write_full(&mut ours, &vec![0; 8 << 20], &stop).is_err())
+        };
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!t.is_finished(), "it waits for the peer");
+        stop.store(true, Ordering::Relaxed);
+        assert!(t.join().unwrap());
+    }
 
     #[test]
     fn a_token_names_its_tenant() {
@@ -609,6 +707,17 @@ mod tests {
         assert_eq!(tokens.authenticate(br#"{"op":"hello"}"#), None);
         assert_eq!(tokens.authenticate(b"nonsense"), None);
         assert!(same(b"abc", b"abc") && !same(b"abc", b"abd") && !same(b"abc", b"ab"));
+    }
+
+    #[test]
+    fn a_silent_connection_is_given_up() {
+        let (mut ours, _theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        let until = Instant::now() + Duration::from_millis(50);
+        let stop = AtomicBool::new(false);
+        let e = read_full(&mut ours, &mut [0; 4], &stop, Some(until)).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::TimedOut);
     }
 
     #[test]

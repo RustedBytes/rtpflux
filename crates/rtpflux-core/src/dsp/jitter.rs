@@ -35,7 +35,9 @@ pub enum PushOutcome {
     /// Already stored: dropped.
     Duplicate,
     /// Behind the playout point (already played or given up as lost):
-    /// dropped.
+    /// dropped. Two in a row, in sequence, `N` or more behind restart the
+    /// buffer as for [`PushOutcome::Overflow`] (the sender started its
+    /// numbering again).
     TooLate,
     /// `N` or more sequence numbers ahead of the next one to play: dropped.
     /// Two such packets in a row, in sequence, restart the buffer at the
@@ -211,6 +213,19 @@ impl<const N: usize> JitterBuffer<N> {
         self.depth = 0;
     }
 
+    /// Start again at `seq` (a jump confirmed): what is still buffered is
+    /// dropped. Its extended sequence number.
+    fn restart(&mut self, seq: u16) -> u64 {
+        self.stats.overflow = self.stats.overflow.wrapping_add(self.depth as u64);
+        self.reset();
+        // The first of a new extended space.
+        let ext = self.extend(seq).unwrap_or(1 << 16);
+        self.seen = true;
+        self.max_ext = ext;
+        self.next = ext;
+        ext
+    }
+
     /// The slot index of an extended sequence number.
     #[allow(clippy::cast_possible_truncation)]
     const fn index(ext: u64) -> usize {
@@ -240,7 +255,7 @@ impl<const N: usize> JitterBuffer<N> {
             self.stats.oversized = self.stats.oversized.wrapping_add(1);
             return PushOutcome::Oversized;
         }
-        let Some(ext) = self.extend(seq) else {
+        let Some(mut ext) = self.extend(seq) else {
             self.stats.late = self.stats.late.wrapping_add(1);
             return PushOutcome::TooLate;
         };
@@ -254,18 +269,20 @@ impl<const N: usize> JitterBuffer<N> {
             // window from it reaches the highest one seen.
             if self.origin.is_none() && self.max_ext.wrapping_sub(ext) < n {
                 self.next = ext;
+            } else if self.next.wrapping_sub(ext) >= n && self.probation == Some(ext) {
+                // A second packet in sequence far behind: restart.
+                ext = self.restart(seq);
             } else {
+                self.probation = ext
+                    .checked_add(1)
+                    .filter(|_| self.next.wrapping_sub(ext) >= n);
                 self.stats.late = self.stats.late.wrapping_add(1);
                 return PushOutcome::TooLate;
             }
         } else if ext.wrapping_sub(self.next) >= n {
             if self.probation == Some(ext) {
                 // A second packet in sequence beyond the window: restart.
-                self.stats.overflow = self.stats.overflow.wrapping_add(self.depth as u64);
-                self.reset();
-                self.seen = true;
-                self.max_ext = ext;
-                self.next = ext;
+                ext = self.restart(seq);
             } else {
                 self.probation = ext.checked_add(1);
                 self.stats.overflow = self.stats.overflow.wrapping_add(1);
@@ -393,6 +410,31 @@ mod tests {
     extern crate std;
     use super::*;
     use std::vec::Vec;
+
+    /// A sender that starts its numbering again further back (the same
+    /// SSRC) is heard from its second packet on, any number of times.
+    #[test]
+    fn a_jump_back_restarts_the_buffer() {
+        let mut jb = JitterBuffer::<16>::new(0);
+        for k in 0..100u16 {
+            jb.push(40_000 + k, u32::from(k) * 160, false, &[1]);
+            let _ = jb.pop(u32::from(k) * 160);
+        }
+        for back in [20_100u16, 200, 50_000, 30_000, 10_000] {
+            assert_ne!(jb.push(back, 0, false, &[2]), PushOutcome::Stored);
+            for k in 1..50u16 {
+                assert_eq!(
+                    jb.push(back + k, u32::from(k) * 160, false, &[2]),
+                    PushOutcome::Stored,
+                    "{back}+{k}"
+                );
+                let _ = jb.pop(u32::from(k) * 160);
+            }
+        }
+        // One stray old packet restarts nothing.
+        assert_eq!(jb.push(9_000, 0, false, &[3]), PushOutcome::TooLate);
+        assert_eq!(jb.push(10_050, 50 * 160, false, &[2]), PushOutcome::Stored);
+    }
 
     /// Pop and summarise: (Some(seq) packet | Missing seq as negative | Empty).
     #[derive(Debug, PartialEq, Eq)]

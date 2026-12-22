@@ -200,6 +200,8 @@ struct Session {
     generation: u64,
     /// The answer's `to-tag`, once answered.
     to_tag: Option<Vec<u8>>,
+    /// An answer was taken (a `publish`ed dialog's has no to-tag).
+    answered: bool,
     /// Interface indices: offerer's side, answerer's side.
     dir: [InterfaceId; 2],
     /// One relay call per media section (`None` for rejected sections).
@@ -228,6 +230,7 @@ impl Session {
             created: 0,
             generation: 0,
             to_tag: None,
+            answered: false,
             dir,
             media,
             sdps: Vec::new(),
@@ -459,6 +462,8 @@ fn sets_extras(command: &[u8]) -> bool {
             | b"unblock media"
             | b"block DTMF"
             | b"unblock DTMF"
+            | b"silence media"
+            | b"unsilence media"
     )
 }
 
@@ -726,7 +731,9 @@ impl Control {
 
     /// Drop the dialogs whose relay calls ended on their own (no media,
     /// or no answer, in time): their ports are free and may already serve
-    /// another call. The dialog's other sections end with it.
+    /// another call. A dialog ends with the last of its sections: one that
+    /// carries nothing (a declined or paused camera) does not take a live
+    /// one with it.
     pub fn prune_ended(&mut self) {
         self.link_gauges();
         if !self.delayed_deletes.is_empty() {
@@ -750,7 +757,7 @@ impl Control {
         if ended.is_empty() {
             return;
         }
-        let gone: Vec<(Vec<u8>, Vec<u8>)> = self
+        let touched: Vec<(Vec<u8>, Vec<u8>)> = self
             .sessions
             .iter()
             .filter(|(_, s)| {
@@ -761,7 +768,10 @@ impl Control {
             })
             .map(|(k, _)| k.clone())
             .collect();
-        for key in gone {
+        for key in touched {
+            if self.drop_sections(&key, &ended) {
+                continue;
+            }
             if let Some(s) = self.sessions.remove(&key) {
                 log::info!(
                     "call {}: ended (no media, or no answer, in time)",
@@ -770,7 +780,7 @@ impl Control {
                 self.end_session(&s);
             }
         }
-        self.end_subscriptions_of(&ended);
+        self.end_subscriptions_left(&ended);
         for id in ended {
             self.extras.remove(&id);
             self.ice_forget(id);
@@ -778,6 +788,53 @@ impl Control {
         self.native_reconcile("timeout");
         self.gauges();
         self.mark_dirty();
+    }
+
+    /// Take the sections whose relay calls `ended` off dialog `key`, if
+    /// others of it live on (false: none does, or there is no such
+    /// dialog). A BUNDLE group ends with the section whose port it shares.
+    fn drop_sections(&mut self, key: &SessionKey, ended: &[CallId]) -> bool {
+        let Some(s) = self.sessions.get(key) else {
+            return false;
+        };
+        let over = |st: &MediaState| {
+            let shared = st.group.and_then(|g| s.media.get(g)?.as_ref());
+            ended.contains(&st.ports.id) || shared.is_some_and(|p| ended.contains(&p.ports.id))
+        };
+        let (gone, live): (Vec<MediaState>, Vec<MediaState>) =
+            s.media.iter().flatten().partition(|st| over(st));
+        if live.is_empty() {
+            return false;
+        }
+        let ids: Vec<CallId> = gone.iter().map(|st| st.ports.id).collect();
+        let dependent: Vec<Option<MediaState>> = gone
+            .into_iter()
+            .filter(|st| !ended.contains(&st.ports.id))
+            .map(Some)
+            .collect();
+        if let Some(s) = self.sessions.get_mut(key) {
+            // (A checkpoint cannot bring them back either.)
+            let kept = s.checkpoint.as_mut().map(|c| &mut c.1.media);
+            for media in [Some(&mut s.media), kept].into_iter().flatten() {
+                for st in media.iter_mut() {
+                    if st.is_some_and(|st| ids.contains(&st.ports.id)) {
+                        *st = None;
+                    }
+                }
+            }
+        }
+        log::info!(
+            "call {}: {} media section(s) ended (no media, or no answer, in time); {} go on",
+            String::from_utf8_lossy(&key.0),
+            ids.len(),
+            live.len()
+        );
+        self.end_media(&dependent);
+        let states = self.sessions.get(key).map(|s| s.media.clone());
+        if let Some(Err(e)) = states.map(|m| self.rebundle(&m)) {
+            log::warn!("call {}: BUNDLE: {e}", String::from_utf8_lossy(&key.0));
+        }
+        true
     }
 
     /// The `ng` server's counters (for metrics).
@@ -966,10 +1023,7 @@ impl Control {
             &self.sdp_buf,
             warning.as_deref(),
         );
-        let Ok(n) = written else {
-            log::warn!("ng: reply too large");
-            return None;
-        };
+        let n = written.ok().or_else(|| self.reply_too_large(msg.cookie))?;
         match &outcome {
             Err(reason) => {
                 self.stats.errors.fetch_add(1, Ordering::Relaxed);
@@ -1017,6 +1071,14 @@ impl Control {
         self.gauges();
         self.remember(key, digest, n);
         Some(&self.reply[..n])
+    }
+
+    /// The reply does not fit in a datagram: said so (the caller would only
+    /// repeat the request). What the request did stays done.
+    fn reply_too_large(&mut self, cookie: &[u8]) -> Option<usize> {
+        log::warn!("ng: reply too large");
+        let error = Err(Error::Request(RequestError::ReplyTooLarge));
+        write_outcome(cookie, &mut self.reply, &error, &[], None).ok()
     }
 
     /// Cache the reply to `key` for retransmissions (`ngcache`); a cookie

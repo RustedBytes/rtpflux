@@ -116,7 +116,7 @@ pub(super) enum DtmfPolicy {
 }
 
 impl DtmfPolicy {
-    fn parse(s: &str) -> Option<Self> {
+    pub(super) fn parse(s: &str) -> Option<Self> {
         Some(match s {
             "dedup" => DtmfPolicy::Dedup,
             "both" => DtmfPolicy::Both,
@@ -126,7 +126,7 @@ impl DtmfPolicy {
         })
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             DtmfPolicy::Dedup => "dedup",
             DtmfPolicy::Both => "both",
@@ -155,7 +155,7 @@ pub(super) struct Ivr {
     /// The last key reported: code, when (ms), in-band.
     last_key: Option<(u8, u64, bool)>,
     /// Recordings paused because digits are sensitive.
-    recording_paused: bool,
+    pub(super) recording_paused: bool,
 }
 
 /// Where tones to an endpoint go: its call and leg, its telephone-event
@@ -306,7 +306,7 @@ impl Control {
             || self
                 .extras
                 .get(&t.call)
-                .is_some_and(|x| x.playing[t.leg.index()].is_some())
+                .is_some_and(|x| x.plays(t.leg.index(), super::unix_ms()))
         {
             return Err(NativeError::new(
                 Code::Conflict,
@@ -444,6 +444,9 @@ impl Control {
         let ep = self.ivr_endpoint(req)?;
         let policy = DtmfPolicy::parse(req.need("policy")?)
             .ok_or_else(|| NativeError::invalid("policy: dedup, both, rfc4733 or inband"))?;
+        // (Saved with the endpoint: marked changed.)
+        let _ = self.native.endpoints.get_mut(&ep.id);
+        self.mark_dirty();
         self.native.ivr.entry(ep.id).or_default().policy = policy;
         Ok(json!({"policy": policy.name()}))
     }
@@ -481,6 +484,9 @@ impl Control {
         ivr.sensitive = on;
         ivr.recording_paused = on && (paused || ivr.recording_paused);
         let recording_paused = ivr.recording_paused;
+        // (Saved with the endpoint: marked changed.)
+        let _ = self.native.endpoints.get_mut(&ep.id);
+        self.mark_dirty();
         // The recordings of the mixers it is in follow.
         for m in self.mixers_of(&ep.id) {
             self.mixrec_sync(m);

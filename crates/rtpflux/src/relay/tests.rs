@@ -16,7 +16,11 @@ fn relay(table: &Table, block: u16) -> Relay {
 
 fn relay_with(table: &Table, workers: usize, block: u16) -> Relay {
     crate::test_logging::init();
-    let min = 37_900 + 64 * block;
+    // Blocks from 20 on: 16 900 and up (37 900's would run into others).
+    let min = match block.checked_sub(20) {
+        Some(b) => 16_900 + 64 * b,
+        None => 37_900 + 64 * block,
+    };
     let max = min + 63;
     let config = Config::from_toml(&format!(
         r#"
@@ -771,4 +775,489 @@ fn a_side_never_bound_has_ports_but_no_sockets_and_the_budget_holds() {
     assert_eq!(restored.a.port(), again.a.port());
     assert_eq!(r.sockets().0, 2);
     assert!(UdpSocket::bind(restored.a).is_ok(), "side A's is not bound");
+}
+
+const PKT: [u8; 16] = [0x80, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 9, 9, 9, 9];
+fn ad(s: &UdpSocket) -> SocketAddr {
+    s.local_addr().unwrap()
+}
+
+fn connected_flow_follows(workers: usize, block: u16) {
+    let table = Table::default();
+    let mut relay = relay_with(&table, workers, block);
+    let (alice, bob, carol, dave, dave2) =
+        (endpoint(), endpoint(), endpoint(), endpoint(), endpoint());
+    let one = relay.create_call(side(ad(&alice)), side(ad(&bob))).unwrap();
+    let two = relay
+        .create_call(side(ad(&carol)), side(ad(&dave)))
+        .unwrap();
+    relay
+        .connect((one.id, CallLeg::A), (two.id, CallLeg::B), [None, None])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut buf = [0u8; 2048];
+    for _ in 0..12 {
+        alice.send_to(&PKT, one.a).unwrap();
+        dave.recv(&mut buf).unwrap();
+        dave.send_to(&PKT, two.b).unwrap();
+        alice.recv(&mut buf).unwrap();
+    }
+    until("four flows", || table.0.lock().unwrap().flows.len() == 4);
+    relay
+        .update_side(two.id, CallLeg::B, &side(ad(&dave2)))
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(4));
+    let t = table.0.lock().unwrap();
+    let port = t
+        .flows
+        .iter()
+        .find(|(k, _)| k.src_port == ad(&alice).port().to_be())
+        .map(|(_, a)| u16::from_be(a.new_dst_port));
+    assert!(
+        port.is_none() || port == Some(ad(&dave2).port()),
+        "alice's kernel flow still goes to {port:?} (old {}), new is {}",
+        ad(&dave).port(),
+        ad(&dave2).port()
+    );
+}
+#[test]
+fn a_connected_flow_follows_the_peer() {
+    connected_flow_follows(1, 20);
+}
+#[test]
+fn a_connected_flow_follows_the_peer_across_workers() {
+    connected_flow_follows(2, 21);
+}
+
+#[test]
+fn an_announcement_holds_back_a_connected_peer() {
+    let table = Table::default();
+    let mut relay = relay(&table, 22);
+    let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
+    let one = relay.create_call(side(ad(&alice)), side(ad(&bob))).unwrap();
+    let two = relay
+        .create_call(side(ad(&carol)), side(ad(&dave)))
+        .unwrap();
+    relay
+        .connect((one.id, CallLeg::A), (two.id, CallLeg::B), [None, None])
+        .unwrap();
+    relay
+        .play(
+            one.id,
+            CallLeg::A,
+            Some(Playing {
+                codes: vec![0xff; 8000].into(),
+                pt: Pt::PCMU,
+                repeat: 1,
+                skip: 0,
+                limit: None,
+            }),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..5 {
+        dave.send_to(&PKT, two.b).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    alice
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .unwrap();
+    let mut buf = [0u8; 2048];
+    let (mut live, mut played) = (0, 0);
+    let end = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < end {
+        if let Ok(n) = alice.recv(&mut buf) {
+            if n == 16 { live += 1 } else { played += 1 }
+        }
+    }
+    assert_eq!(
+        live, 0,
+        "live packets mixed with {played} announcement packets"
+    );
+}
+
+#[test]
+fn a_video_tap_ends_with_its_call() {
+    let table = Table::default();
+    let mut relay = relay(&table, 23);
+    let (a, b) = (endpoint(), endpoint());
+    let one = relay.create_call(side(ad(&a)), side(ad(&b))).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(64);
+    relay
+        .video_tap(
+            (one.id, CallLeg::A),
+            Some(VideoTap {
+                tx,
+                key: 77,
+                rtp: true,
+                feedback: false,
+                dropped: Arc::default(),
+            }),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    relay.delete_call(one.id).unwrap();
+    assert!(!relay.video_tap((one.id, CallLeg::A), None).unwrap());
+    std::thread::sleep(Duration::from_millis(200));
+    let mut got = None;
+    for _ in 0..40 {
+        let c = relay.create_call(side(ad(&a)), side(ad(&b))).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        if c.a.port() == one.a.port() {
+            got = Some(c);
+            break;
+        }
+        relay.delete_call(c.id).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let c = got.expect("port reused");
+    a.send_to(&PKT, c.a).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        rx.try_recv().is_err(),
+        "the new call's RTP went to the old call's router tap"
+    );
+}
+
+#[test]
+fn a_failed_flow_update_brings_the_call_back() {
+    let table = Table::default();
+    let mut r = relay(&table, 24);
+    let (a, b) = (endpoint(), endpoint());
+    let ports = r.create_call(side(ad(&a)), side(ad(&b))).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut buf = [0u8; 2048];
+    for _ in 0..12 {
+        a.send_to(&PKT, ports.a).unwrap();
+        b.recv(&mut buf).unwrap();
+        b.send_to(&PKT, ports.b).unwrap();
+        a.recv(&mut buf).unwrap();
+    }
+    until("flows", || table.0.lock().unwrap().flows.len() == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    table.0.lock().unwrap().fail_at = Some(0);
+    r.block(ports.id, CallLeg::A, Blocked::Media, true).unwrap();
+    until("removed", || table.0.lock().unwrap().flows.is_empty());
+    table.0.lock().unwrap().fail_at = None;
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!r.query(ports.id).unwrap()[0].in_kernel);
+}
+
+#[test]
+fn dtmf_silence_ends_when_security_is_removed() {
+    use super::dtmf_security::{DtmfSecurity, Mode, Plan};
+    let table = Table::default();
+    let mut r = relay(&table, 25);
+    let (a, b) = (endpoint(), endpoint());
+    let mut sa = side(ad(&a));
+    sa.dtmf = Some((Pt::new(101).unwrap(), 8000));
+    let ports = r.create_call(sa, side(ad(&b))).unwrap();
+    let sec = DtmfSecurity {
+        plan: Plan {
+            mode: Mode::Silence,
+            volume: 10,
+            tone_hz: 400,
+            ..Plan::default()
+        },
+        listener_audio: Some((Pt::PCMU, Codec::Pcmu)),
+        listener_events: None,
+        own_audio: None,
+    };
+    r.secure_dtmf(ports.id, CallLeg::A, Some(sec)).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let ev = |seq: u8, end: bool| {
+        [
+            0x80,
+            101,
+            0,
+            seq,
+            0,
+            0,
+            0,
+            9,
+            0,
+            0,
+            0,
+            7,
+            5,
+            if end { 0x8a } else { 10 },
+            0,
+            160,
+        ]
+    };
+    a.send_to(&ev(1, false), ports.a).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    r.secure_dtmf(ports.id, CallLeg::A, None).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    for s in 2..5 {
+        a.send_to(&ev(s, true), ports.a).unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    a.send_to(&PKT, ports.a).unwrap();
+    b.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(4);
+    let (mut live, mut tone) = (0, 0);
+    let mut buf = [0u8; 2048];
+    while Instant::now() < end {
+        if let Ok(n) = b.recv(&mut buf) {
+            if n == 16 && buf[1] == 0 {
+                live += 1;
+                break;
+            }
+            tone += 1;
+        }
+    }
+    assert_eq!(
+        live, 1,
+        "A's audio still held back 3 s after the key ended; {tone} silence packets"
+    );
+}
+
+#[test]
+fn a_reinvite_keeps_the_connections_conversion() {
+    let table = Table::default();
+    let mut relay = relay(&table, 26);
+    let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
+    let one = relay.create_call(side(ad(&alice)), side(ad(&bob))).unwrap();
+    let two = relay
+        .create_call(side(ad(&carol)), side(ad(&dave)))
+        .unwrap();
+    let (u, l) = ((Pt::PCMU, Codec::Pcmu), (Pt::PCMA, Codec::Pcma));
+    let t = |from, to| {
+        Some(Transcode {
+            from,
+            to,
+            bitrate: None,
+            denoise: false,
+        })
+    };
+    relay
+        .connect(
+            (one.id, CallLeg::A),
+            (two.id, CallLeg::B),
+            [t(u, l), t(l, u)],
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut buf = [0u8; 2048];
+    alice.send_to(&PKT, one.a).unwrap();
+    dave.recv(&mut buf).unwrap();
+    assert_eq!(buf[1], 8, "converted");
+    relay
+        .update_side(one.id, CallLeg::A, &side(ad(&alice)))
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    alice.send_to(&PKT, one.a).unwrap();
+    dave.recv(&mut buf).unwrap();
+    assert_eq!(buf[1], 8, "still converted after a re-INVITE");
+}
+
+#[test]
+fn a_listener_served_by_the_kernel_stays() {
+    let table = Table::default();
+    let config = Config::from_toml(
+        "[[interface]]\nname=\"lo\"\naddress=\"127.0.0.1\"\n[ports]\nmin=17700\nmax=17763\n[sessions]\nmax=8\ntimeout=4\n[runtime]\nworkers=1\n[xdp]\ndevices=[\"lo\"]\n").unwrap();
+    let mut relay = Relay::start_with(
+        &config,
+        Some((Box::new(table.clone()), Box::new(Net))),
+        Vec::new(),
+    )
+    .unwrap();
+    let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());
+    let one = relay.create_call(side(ad(&alice)), side(ad(&bob))).unwrap();
+    let two = relay
+        .create_call(side(ad(&carol)), side(ad(&dave)))
+        .unwrap();
+    relay
+        .connect((one.id, CallLeg::A), (two.id, CallLeg::B), [None, None])
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut buf = [0u8; 2048];
+    for _ in 0..12 {
+        alice.send_to(&PKT, one.a).unwrap();
+        dave.recv(&mut buf).unwrap();
+        dave.send_to(&PKT, two.b).unwrap();
+        alice.recv(&mut buf).unwrap();
+    }
+    until("four flows", || table.0.lock().unwrap().flows.len() == 4);
+    let mut n = 0;
+    for _ in 0..16 {
+        n += 25;
+        let mut t = table.0.lock().unwrap();
+        if let Some(key) = t
+            .flows
+            .keys()
+            .find(|k| k.src_port == ad(&alice).port().to_be())
+            .copied()
+        {
+            t.stats.insert(
+                key,
+                FlowStats {
+                    packets: n,
+                    bytes: n * 214,
+                    last_ns: 0,
+                },
+            );
+        }
+        drop(t);
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let ended = relay.take_ended();
+    assert!(
+        ended.is_empty(),
+        "ended {ended:?}, one {:?} two {:?}",
+        one.id,
+        two.id
+    );
+}
+
+#[test]
+fn an_event_whose_end_is_lost_ends() {
+    let table = Table::default();
+    let mut r = relay(&table, 27);
+    let (a, b) = (endpoint(), endpoint());
+    let mut sa = side(ad(&a));
+    sa.dtmf = Some((Pt::new(101).unwrap(), 8000));
+    sa.dtmf_xcode = Some(DtmfXcode {
+        to_inband: Some((Pt::PCMU, Codec::Pcmu)),
+        to_events: None,
+        audio: None,
+    });
+    let ports = r.create_call(sa, side(ad(&b))).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    a.send_to(
+        &[0x80, 101, 0, 1, 0, 0, 0, 9, 0, 0, 0, 7, 5, 10, 0, 160],
+        ports.a,
+    )
+    .unwrap();
+    // The ends are lost; audio goes on.
+    std::thread::sleep(Duration::from_millis(100));
+    b.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+    let mut buf = [0u8; 2048];
+    let (mut live, mut tone) = (0, 0);
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        a.send_to(&PKT, ports.a).unwrap();
+        if let Ok(n) = b.recv(&mut buf) {
+            if n == 16 { live += 1 } else { tone += 1 }
+        }
+    }
+    assert!(live > 0, "no audio of A in 5 s; {tone} tone packets");
+}
+
+fn fps(s: &str) -> [Option<Fingerprint>; MAX_FINGERPRINTS] {
+    let mut o = [None; MAX_FINGERPRINTS];
+    o[0] = Some(Fingerprint::parse(s.as_bytes()).unwrap());
+    o
+}
+
+/// The peer's association run against the relay for up to `secs`, each
+/// datagram delayed `delay` each way; whether it keyed.
+fn drive(
+    s: &UdpSocket,
+    relay: SocketAddr,
+    a: &mut Option<crate::dtls::Association>,
+    id: &crate::dtls::Identity,
+    remote: [Option<Fingerprint>; MAX_FINGERPRINTS],
+    delay: Duration,
+    secs: u64,
+) -> bool {
+    s.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+    let end = Instant::now() + Duration::from_secs(secs);
+    let (mut inq, mut outq) = (
+        std::collections::VecDeque::new(),
+        std::collections::VecDeque::new(),
+    );
+    let mut buf = [0u8; 4096];
+    while Instant::now() < end {
+        if let Ok(n) = s.recv(&mut buf) {
+            inq.push_back((Instant::now() + delay, buf[..n].to_vec()));
+        }
+        while inq.front().is_some_and(|(t, _)| *t <= Instant::now()) {
+            let (_, p) = inq.pop_front().unwrap();
+            // A server like the relay's: a fresh hello after a failure starts over.
+            if a.as_ref().is_none_or(crate::dtls::Association::failed) {
+                *a = Some(crate::dtls::Association::new(id, DtlsRole::Server, remote).unwrap());
+            }
+            if let crate::dtls::Progress::Keyed { .. } = a.as_mut().unwrap().receive(&p) {
+                return true;
+            }
+        }
+        if let Some(x) = a.as_mut() {
+            for d in x.take_output() {
+                outq.push_back((Instant::now() + delay, d));
+            }
+        }
+        while outq.front().is_some_and(|(t, _)| *t <= Instant::now()) {
+            let (_, p) = outq.pop_front().unwrap();
+            s.send_to(&p, relay).unwrap();
+        }
+    }
+    false
+}
+
+#[test]
+fn a_new_fingerprint_gets_a_new_association() {
+    let table = Table::default();
+    let mut r = relay(&table, 28);
+    let (a, b) = (endpoint(), endpoint());
+    let (one, two) = (
+        crate::dtls::Identity::generate().unwrap(),
+        crate::dtls::Identity::generate().unwrap(),
+    );
+    let rf = fps(r.dtls_fingerprint());
+    let mut sa = side(ad(&a));
+    sa.rtcp_mux = true;
+    sa.dtls = Some(DtlsSide {
+        role: DtlsRole::Server,
+        remote: fps(one.fingerprint()),
+    });
+    let ports = r.create_call(sa, side(ad(&b))).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut c = Some(crate::dtls::Association::new(&one, DtlsRole::Client, rf).unwrap());
+    assert!(
+        drive(&a, ports.a, &mut c, &one, rf, Duration::ZERO, 5),
+        "first handshake"
+    );
+    sa.dtls = Some(DtlsSide {
+        role: DtlsRole::Server,
+        remote: fps(two.fingerprint()),
+    });
+    r.update_side(ports.id, CallLeg::A, &sa).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let mut c = Some(crate::dtls::Association::new(&two, DtlsRole::Client, rf).unwrap());
+    assert!(
+        drive(&a, ports.a, &mut c, &two, rf, Duration::ZERO, 8),
+        "the new certificate's handshake never completes"
+    );
+}
+
+fn dtls_client_at(ms: u64, block: u16) {
+    let table = Table::default();
+    let mut r = relay(&table, block);
+    let (a, b) = (endpoint(), endpoint());
+    let one = crate::dtls::Identity::generate().unwrap();
+    let rf = fps(r.dtls_fingerprint());
+    let mut sa = side(ad(&a));
+    sa.rtcp_mux = true;
+    sa.dtls = Some(DtlsSide {
+        role: DtlsRole::Client,
+        remote: fps(one.fingerprint()),
+    });
+    let ports = r.create_call(sa, side(ad(&b))).unwrap();
+    let mut c = None;
+    assert!(
+        drive(&a, ports.a, &mut c, &one, rf, Duration::from_millis(ms), 20),
+        "no keys in 20 s at RTT {}",
+        2 * ms
+    );
+}
+#[test]
+fn a_slow_dtls_server_is_waited_for() {
+    dtls_client_at(250, 30);
+}
+#[test]
+fn a_very_slow_dtls_server_is_waited_for() {
+    dtls_client_at(700, 31);
 }

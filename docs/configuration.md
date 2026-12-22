@@ -173,6 +173,8 @@ ledger_quota = 100000                        # operation keys kept per tenant
   That protects against proxies that never send `delete`, for example
   after a crash. It counts from the answer, so a call that rang for a
   long time is not ended the moment it is answered.
+  A media section of a call ends alone when only its media stopped; the
+  dialog ends with its last section.
 - `offer_timeout` ends an offer that is never answered, this long after
   the offer, whether or not early media flows. While a call rings, the
   media timeout does not apply. The default (an hour) is rtpengine's.
@@ -396,7 +398,7 @@ Serves `GET /metrics`. See [Operations](operations.md#metrics).
 [webui]
 listen = "127.0.0.1:8090"   # default: none (off)
 user = "admin"              # required with listen
-password_hash = "sha256:…"  # required with listen: rtpflux --webui-hash
+password_hash = "pbkdf2-sha256:…"  # required with listen: rtpflux --webui-hash
 realm = "rtpflux"           # the login prompt's realm
 max_connections = 64        # concurrent HTTP connections (1 to 4096)
 refresh_ms = 2000           # how often the pages refresh (500 to 60000)

@@ -223,7 +223,7 @@ pub struct Rewriter {
     /// The highest timestamp sent.
     last_ts: u32,
     /// The current source's offsets (out − in), and the first sequence
-    /// number sent of it.
+    /// number sent of it (at most 0x7fff before `next_seq`).
     delta_seq: u16,
     delta_ts: u32,
     epoch_start: u16,
@@ -295,6 +295,11 @@ impl Rewriter {
         if !seq_after(self.next_seq, out_seq) {
             self.next_seq = out_seq.wrapping_add(1);
             self.last_ts = out_ts;
+            // The start stays within half the sequence space of the newest:
+            // further back, it would count as after what is sent now.
+            if self.next_seq.wrapping_sub(self.epoch_start) >= 0x8000 {
+                self.epoch_start = self.next_seq.wrapping_sub(0x7fff);
+            }
         }
         Some((out_seq, out_ts))
     }
@@ -328,6 +333,19 @@ pub fn slot_ssrcs(seed: u64) -> (Ssrc, Ssrc) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One source for longer than the sequence space: every packet goes
+    /// out, and a NACK of a recent one still finds it.
+    #[test]
+    fn a_long_source_is_never_cut_off() {
+        let mut w = Rewriter::new(1000, 0);
+        for i in 0..200_000u32 {
+            let seq = u16::try_from(i % 65_536).unwrap();
+            let (out, _) = w.rewrite(seq, i * 3000, i == 0).unwrap();
+            assert_eq!(out, seq.wrapping_add(1000), "packet {i}");
+            assert_eq!(w.source_seq(out), Some(seq));
+        }
+    }
 
     #[test]
     fn vp8_starts() {

@@ -396,7 +396,11 @@ pub fn device_of(ip: IpAddr) -> Option<String> {
             IpAddr::V4(v4) => a.as_sockaddr_in().is_some_and(|s| s.ip() == v4),
             IpAddr::V6(v6) => a.as_sockaddr_in6().is_some_and(|s| s.ip() == v6),
         };
-        owns.then_some(ifa.interface_name)
+        // An address with a label (`eth0:1`) is of the device before it.
+        owns.then(|| match ifa.interface_name.split_once(':') {
+            Some((device, _)) => device.to_owned(),
+            None => ifa.interface_name,
+        })
     })
 }
 

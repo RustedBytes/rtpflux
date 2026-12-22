@@ -159,16 +159,8 @@ impl Control {
         session: sdp::SessionEdits<'_>,
     ) -> Result<usize, Error> {
         let interface = &interfaces[toward.get()];
-        let address = match o.media_address {
-            Some(a) if a.is_ipv6() != interface.address.is_ipv6() => {
-                return Err(Error::unsupported(format!(
-                    "media-address {a}: not of interface {}'s address family",
-                    interface.name
-                )));
-            }
-            Some(a) => a,
-            None => interface.advertised(),
-        };
+        check_media_address(interface, o)?;
+        let address = o.media_address.unwrap_or_else(|| interface.advertised());
         let plan = Plan {
             address,
             media: ports,
@@ -387,6 +379,8 @@ impl Control {
         let legacy_a = folded.as_ref().map_or_else(Vec::new, |(_, p)| p.clone());
         let sdp: &[u8] = folded.as_ref().map_or(sdp, |(s, _)| s);
         let (mut opt, dir, (media, count)) = self.read_offer(req, sdp)?;
+        // Before anything of a live dialog changes.
+        check_media_address(&self.interfaces[dir[1].get()], &opt)?;
         opt.bound = self.bound_sides(&key.1, req.get_bytes(b"to-tag"));
         let selections = select_formats(sdp, &media[..count], &opt, &CodecNames::of(req))?;
         // Passed through, BUNDLE is the endpoints' own business.
@@ -414,11 +408,11 @@ impl Control {
             .to_owned();
         let relayed = self.offered_to_b(&states, &selections, &fingerprint, dir[1]);
         let is_new = prev_meta.is_none();
-        let ((created, generation), to_tag, sdps, mut versions, prev_via, checkpoint) =
+        let ((created, generation, answered), to_tag, sdps, mut versions, prev_via, checkpoint) =
             match prev_meta {
                 Some(p) => p,
                 None => (
-                    (unix_now(), self.new_generation()),
+                    (unix_now(), self.new_generation(), false),
                     None,
                     Vec::new(),
                     Vec::new(),
@@ -453,6 +447,7 @@ impl Control {
             created,
             generation,
             to_tag,
+            answered,
             dir,
             media: states,
             sdps,
@@ -520,7 +515,7 @@ impl Control {
             .collect();
         let prev_meta = prev.as_ref().map(|p| {
             (
-                (p.created, p.generation),
+                (p.created, p.generation, p.answered),
                 p.to_tag.clone(),
                 p.sdps.clone(),
                 p.versions.clone(),
@@ -1195,16 +1190,27 @@ fn select_formats(
         .collect()
 }
 
-/// What a dialog had before a re-offer: ((created, generation), to-tag,
+/// What a dialog had before a re-offer: ((created, generation, answered), to-tag,
 /// SDPs, `o=` versions, via-branch).
 type PrevMeta = (
-    (u64, u64),
+    (u64, u64, bool),
     Option<Vec<u8>>,
     Vec<(Vec<u8>, Vec<u8>)>,
     sdp_edits::Versions,
     Option<Vec<u8>>,
     Option<Box<Stored>>,
 );
+
+/// `media-address` is of the family of the interface it is written for.
+pub(super) fn check_media_address(interface: &Interface, o: &Opts) -> Result<(), Error> {
+    match o.media_address {
+        Some(a) if a.is_ipv6() != interface.address.is_ipv6() => Err(Error::unsupported(format!(
+            "media-address {a}: not of interface {}'s address family",
+            interface.name
+        ))),
+        _ => Ok(()),
+    }
+}
 
 /// An offer as read: its options, interfaces, and media sections (and
 /// how many).

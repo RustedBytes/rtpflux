@@ -26,8 +26,12 @@ pub struct Receive {
     plc: Plc,
     resampler: Resampler,
     decoded: Vec<i16>,
+    concealed: Vec<i16>,
     resampled: Vec<i16>,
     last_len: usize,
+    /// The last packet's timestamp, and the numbers missing since.
+    last_ts: Option<u32>,
+    missing: u32,
     ssrc: Option<u32>,
     /// Set when the stream restarted (another source): the next audio is
     /// discontinuous.
@@ -52,8 +56,11 @@ impl Receive {
             plc: Plc::new(from),
             resampler: Resampler::between(from, to),
             decoded: vec![0; MAX_DECODED],
+            concealed: vec![0; MAX_DECODED],
             resampled: vec![0; MAX_DECODED * 6],
             last_len,
+            last_ts: None,
+            missing: 0,
             ssrc: None,
             restarted: true,
         })
@@ -67,6 +74,8 @@ impl Receive {
         if self.ssrc.is_some_and(|s| s != p.ssrc) {
             self.jitter.reset();
             self.plc.reset();
+            self.last_ts = None;
+            self.missing = 0;
             self.restarted = true;
         }
         self.ssrc = Some(p.ssrc);
@@ -75,14 +84,35 @@ impl Receive {
 
     /// The audio due by `elapsed_ms` (since the pipeline's clock started),
     /// appended to `out`. Each call gives every packet due: a loss is
-    /// concealed with one packet's worth.
+    /// concealed with one packet's worth, but never with more than the time
+    /// it took (numbers that were not audio, such as a telephone event's
+    /// and its repeated end, would make what follows late for good).
     pub fn pull(&mut self, elapsed_ms: u64, out: &mut Vec<i16>) {
         let clock =
             u32::try_from(elapsed_ms.wrapping_mul(u64::from(self.clock)) / 1000 % (1 << 32))
                 .unwrap_or(0);
         loop {
             let n = match self.jitter.pop(clock) {
-                Pop::Packet { payload, .. } => {
+                Pop::Packet { payload, ts, .. } => {
+                    let since = self.last_ts.replace(ts).map_or(0, |l| ts.wrapping_sub(l));
+                    let lost = std::mem::take(&mut self.missing) as usize;
+                    if lost > 0 {
+                        let from = u64::from(self.decoder.rate());
+                        let span = u64::from(since) * from / u64::from(self.clock.max(1));
+                        let mut gap = usize::try_from(span)
+                            .unwrap_or(usize::MAX)
+                            .saturating_sub(self.last_len)
+                            .min(lost * self.last_len);
+                        while gap > 0 {
+                            let n = gap.min(self.last_len).min(self.concealed.len());
+                            self.plc.conceal(&mut self.concealed[..n]);
+                            let m = self
+                                .resampler
+                                .process(&self.concealed[..n], &mut self.resampled);
+                            out.extend_from_slice(&self.resampled[..m]);
+                            gap -= n;
+                        }
+                    }
                     let Some(n) = self.decoder.decode(payload, &mut self.decoded) else {
                         continue;
                     };
@@ -90,10 +120,11 @@ impl Receive {
                     self.last_len = n.max(1);
                     n
                 }
+                // (A later packet is there: how long the gap was is known
+                // when it is due.)
                 Pop::Missing { .. } => {
-                    let n = self.last_len.min(self.decoded.len());
-                    self.plc.conceal(&mut self.decoded[..n]);
-                    n
+                    self.missing += 1;
+                    continue;
                 }
                 Pop::Empty => break,
             };
@@ -143,5 +174,31 @@ mod tests {
         let mean = |f: &[i16]| f.iter().map(|&s| i64::from(s)).sum::<i64>() / 320;
         let means: Vec<i64> = out.chunks(320).map(mean).collect();
         assert!(means.windows(2).all(|w| w[0] < w[1]), "{means:?}");
+    }
+
+    /// Numbers that were not audio (a key's telephone events, its end sent
+    /// three times) take the time they took, not a packet's worth each; a
+    /// real loss is filled whole.
+    #[test]
+    fn what_was_not_audio_adds_no_delay() {
+        let mut r = Receive::new(Codec::Pcmu, 8000, 8000, 0).unwrap();
+        let mut push = |seq: u16, ts: u32| {
+            r.push(&RtpCopy::new(0, (seq, ts), false, 5, &[0x20; 160]));
+        };
+        for k in 0..5u16 {
+            push(k, u32::from(k) * 160);
+        }
+        // Numbers 5-13 were a 100 ms key: audio goes on at packet 10's time.
+        for k in 0..5u16 {
+            push(14 + k, (10 + u32::from(k)) * 160);
+        }
+        // 19 and 20 are lost.
+        for k in 0..5u16 {
+            push(21 + k, (17 + u32::from(k)) * 160);
+        }
+        let mut out = Vec::new();
+        r.pull(0, &mut out);
+        r.pull(1000, &mut out);
+        assert_eq!(out.len(), 22 * 160);
     }
 }

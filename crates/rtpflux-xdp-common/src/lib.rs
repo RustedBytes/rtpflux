@@ -65,7 +65,7 @@ pub struct FlowAction {
 /// What a flow's datagrams get besides relaying ([`FlowAction::flags`]).
 pub mod flags {
     /// Drop them (still counted): a blocked side, or one held back while
-    /// an announcement plays to the other.
+    /// an announcement plays to the other. Its RTCP, if muxed, goes up.
     pub const DROP: u8 = 1;
     /// Send its telephone events ([`super::FlowAction::event_pt`]) up to
     /// the userspace relay, which detects (and relays or blocks) them; the
@@ -100,6 +100,11 @@ pub const fn decide(action: &FlowAction, second: Option<u8>) -> Decision {
         return Decision::Up;
     }
     if action.flags & flags::DROP != 0 {
+        // RTCP muxed with the media (RFC 5761 §4: types 192-223) is not
+        // held back with it: the userspace relay handles it.
+        if matches!(second, Some(192..=223)) {
+            return Decision::Up;
+        }
         Decision::Drop
     } else {
         Decision::Forward

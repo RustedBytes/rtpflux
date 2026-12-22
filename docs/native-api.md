@@ -49,7 +49,8 @@ authenticate, with a tenant's token:
 Tokens are compared in constant time, and must be 16 characters or more.
 - Until it authenticates, a connection gets `unauthorized` for anything
   else.
-- Three bad tokens close the connection.
+- Three bad tokens close the connection, and so do 10 seconds without a
+  good one.
 - An authenticated connection is that tenant's. A request naming another
   tenant is refused (`unauthorized`).
 
@@ -95,7 +96,8 @@ endpoints. `ping`, `list`, `query` and `statistics` still work.
 
 Each message, in either direction, is a 4-octet big-endian length
 followed by that many octets of JSON, at most 1 MiB. A connection's
-requests are answered in order.
+requests are answered in order. A reply that would be longer is an error
+instead: ask for less (a page of `inventory.list`).
 
 ## Requests and replies
 
@@ -231,7 +233,7 @@ gives).
 | `endpoint.abort` | `endpoint_id`, `revision` | `revision` (the committed one) |
 | `endpoint.destroy` | `endpoint_id` | `destroyed`, or `already: true`. Its playback and queue stop first (`playback.stopped`, `reason: "endpoint_destroyed"`); its recording is stopped and finished, its outcome reported after `endpoint.destroyed` |
 | `endpoint.query` | `endpoint_id`, `include_local_sdp` | The endpoint's snapshot, and `media` (its streams, statistics, RTCP, DTMF, as ng `query` reports them); with `include_local_sdp: true`, `local_sdp` and `local_sdp_type` (the SDP the relay last returned for it, committed: `offer` or `answer`) |
-| `endpoint.list` | | `endpoints` (snapshots), `destroyed` (recent tombstones), `global_seq` |
+| `endpoint.list` | | `endpoints` (snapshots), `destroyed` (the latest 1000 tombstones), `global_seq` |
 | `endpoint.lookup` | `external_id` | The live endpoint's snapshot (`state_of_id: "live"`), or the destroyed one's id, generation and reason (`state_of_id: "destroyed"`) while its tombstone is kept |
 | `endpoint.renew` | `endpoint_id`, `lease_ms` (optional) | `lease_ms` |
 | `endpoint.echo` | `endpoint_id`, `echo` (`true`/`false`) | `echo`, `changed` (see [Echo](#echo)) |
@@ -275,13 +277,16 @@ their stream and mixer.
 restart, `recovery.report` says what came back and what did not:
 - the endpoints restored, with their media, bridges and recordings, which
   continue in the same files;
-- what was lost: PCM streams and mixers are never restored, and neither
-  is an announcement from a `blob`. Announcements from a file are;
+- the mixers restored (`restored_mixers`), with their ids and their
+  restored endpoints seated as they were, their recordings
+  (`restored_mixer_recordings`), and the video routers;
+- what was lost: PCM streams are never restored, and neither is an
+  announcement from a `blob`. Announcements from a file are;
 - the operations whose outcome is unknown.
 
 Nothing is reported as restored that is not. The client reconstructs the
-rest: it starts streams again, and creates mixers and adds their
-participants.
+rest: it starts streams again, and creates what is in `lost`. A tenant is
+told only of its own.
 
 **External ids.** `external_id` is the client's stable key for an
 endpoint, such as a call's UUID and leg. It is unique per tenant:
@@ -299,7 +304,8 @@ endpoint, such as a call's UUID and leg. It is unique per tenant:
 - Destroying an endpoint frees everything it holds: ports, keys, its
   bridge, its announcement, stream and mixer membership, and its kernel
   flows.
-- A destroyed endpoint leaves a tombstone for 5 minutes. A late command
+- A destroyed endpoint leaves a tombstone for as long as outcomes are kept
+  (`control.ledger_retention`, a day by default). A late command
   for it fails with `not_found` ("destroyed") and never brings it back.
 - An endpoint also ends when its media times out
   (`sessions.timeout`), with `endpoint.timeout` then
@@ -565,7 +571,9 @@ an echo test, or an RTP loopback for checking a media path.
     `sensitive: true`) get the digit; the others get `digit` and `code`
     as `null` and `redacted: true`, live and on replay;
   - its recordings are paused, and resumed when it is turned off. One
-    the controller paused itself stays paused.
+    the controller paused itself stays paused. One started meanwhile
+    starts paused;
+  - a restart of the relay keeps it on (and `dtmf.policy` as set).
 
   Digits are never logged, sensitive or not (`log` at any level).
 
@@ -1033,7 +1041,7 @@ subscriber sees only its own tenant's events.
 | `endpoint.timeout` | |
 | `endpoint.destroyed` | `reason`: `request`, `lease`, `timeout`, `ended` (ng deleted it) |
 | `endpoint.events_lost` | Some of its media events were lost before the journal: what it awaited is indeterminate |
-| `bridge.changed` | `bridged_to` (or `null`), `reason`: `attached`, `detached`, `replaced`, `peer_destroyed` |
+| `bridge.changed` | `bridged_to` (or `null`), `reason`: `attached`, `detached`, `replaced`, `peer_destroyed`, `attach_failed` |
 | `ice.connected`, `dtls.ready` | |
 | `dtmf.detected` | `digit`, `code`, `duration_ms`, `rtp_timestamp`, `source`, `start_unix_ms`, `end_unix_ms`; `sensitive`, or `redacted` with `digit` and `code` `null` |
 | `playback.completed` | `playback_id` |

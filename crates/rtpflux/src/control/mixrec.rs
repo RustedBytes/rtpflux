@@ -286,16 +286,15 @@ fn track_spool(
     endpoint: &str,
 ) -> std::path::PathBuf {
     let dir = spool.parent().unwrap_or(std::path::Path::new("."));
-    dir.join(format!(
-        "{}.{}",
-        section_name(
-            &mix.template,
-            (id.0, id.1, mix.started_s),
-            section,
-            endpoint
-        ),
-        mixrec::SPOOL
-    ))
+    let name = |track| section_name(&mix.template, (id.0, id.1, mix.started_s), section, track);
+    // A name that was taken got a number (`spool_path`): the tracks get the
+    // same, or they would overwrite those of the recording that has it.
+    let taken = spool
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(&name(""))?.split('.').next())
+        .unwrap_or_default();
+    dir.join(format!("{}{taken}.{}", name(endpoint), mixrec::SPOOL))
 }
 
 impl Control {
@@ -440,6 +439,7 @@ impl Control {
                     sensitive_hold: false,
                     files: Vec::new(),
                 }),
+                sources: Vec::new(),
             },
         );
         rid
@@ -849,6 +849,7 @@ impl Control {
                 uploaded,
                 tracks,
                 errors,
+                ..
             } => (
                 "recording.completed",
                 file.clone(),
@@ -1033,5 +1034,35 @@ impl Control {
             mix.lost += run.lost();
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two recordings whose template gives them the same name: the second's
+    /// tracks are numbered as its mix is, not written over the first's.
+    #[test]
+    fn tracks_are_numbered_as_their_mix() {
+        let mix: MixRec = serde_json::from_value(serde_json::json!({
+            "settings": Settings::default(), "tracks": true,
+            "template": "room", "started_s": 0, "spools": [],
+        }))
+        .unwrap();
+        let track = |spool: &str| {
+            track_spool(&mix, (1, "r"), 1, std::path::Path::new(spool), "ep")
+                .display()
+                .to_string()
+        };
+        let ext = mixrec::SPOOL;
+        assert_eq!(
+            track(&format!("/d/room.{ext}")),
+            format!("/d/room-ep.{ext}")
+        );
+        assert_eq!(
+            track(&format!("/d/room-2.{ext}")),
+            format!("/d/room-ep-2.{ext}")
+        );
     }
 }

@@ -119,13 +119,13 @@ impl Worker {
         if self.secured(leg) && self.dtmf_secure(leg, (at, len), now) {
             return true;
         }
-        self.xcode.get(leg).is_some_and(Option::is_some) && self.dtmf_xcode(leg, (at, len))
+        self.xcode.get(leg).is_some_and(Option::is_some) && self.dtmf_xcode(leg, (at, len), now)
     }
 
     /// The RTP packet at `bufs[at..at + len]` from slot `leg`: converted as
     /// its side's DTMF transcoding says. True when it is consumed (an event
     /// played as tones: not relayed).
-    pub(super) fn dtmf_xcode(&mut self, leg: Slot, (at, len): (usize, usize)) -> bool {
+    pub(super) fn dtmf_xcode(&mut self, leg: Slot, (at, len): (usize, usize), now: u64) -> bool {
         let Some(Some(st)) = self.xcode.get(leg) else {
             return false;
         };
@@ -156,11 +156,11 @@ impl Worker {
                 return true;
             };
             let (start, ends) = st.events.packet(ts, code, end);
+            self.live_tone_heard(partner, now);
             if let Some(code) = start {
                 self.live_tone_start(
                     call,
                     partner,
-                    leg,
                     code,
                     volume,
                     ToneMode::Inband {
@@ -206,13 +206,13 @@ impl Worker {
             for (k, chunk) in pcm[..n].chunks(FRAME).enumerate() {
                 changes[k] = st.detector.frame(chunk);
             }
+            self.live_tone_heard(partner, now);
             for c in changes.into_iter().flatten() {
                 match c {
                     Change::Start(code) => {
                         self.live_tone_start(
                             call,
                             partner,
-                            leg,
                             code,
                             10,
                             ToneMode::Event { pt: ept, rate },

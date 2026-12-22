@@ -91,8 +91,13 @@ pub struct Client {
     /// How long a request waits for its reply (`None`: no limit).
     request_timeout: Option<Duration>,
     /// A request timed out: its reply may still come and be taken for the
-    /// next one's, so the connection is not used again.
+    /// next one's, so the connection is not used again. Nor is it after
+    /// something that is not the protocol: where the next message starts is
+    /// not known.
     poisoned: bool,
+    /// What has come of the next message (its length first): a wait that
+    /// ends in the middle of one goes on where it was.
+    partial: Vec<u8>,
 }
 
 /// The connection: a Unix socket or TCP.
@@ -160,6 +165,7 @@ impl Client {
             tenant: None,
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             poisoned: false,
+            partial: Vec::new(),
         })
     }
 
@@ -182,6 +188,7 @@ impl Client {
             tenant: None,
             request_timeout: Some(DEFAULT_REQUEST_TIMEOUT),
             poisoned: false,
+            partial: Vec::new(),
         };
         c.call("auth", json!({ "token": token }))?;
         Ok(c)
@@ -209,7 +216,7 @@ impl Client {
     pub fn raw(&mut self, request: &Value) -> Result<Value, ClientError> {
         if self.poisoned {
             return Err(ClientError::Protocol(
-                "an earlier request timed out: connect again".into(),
+                "an earlier request timed out or broke the protocol: connect again".into(),
             ));
         }
         self.stream.set_read_timeout(self.request_timeout)?;
@@ -296,6 +303,11 @@ impl Client {
         if timeout.is_zero() {
             return Ok(None);
         }
+        if self.poisoned {
+            return Err(ClientError::Protocol(
+                "an earlier request timed out or broke the protocol: connect again".into(),
+            ));
+        }
         self.stream.set_read_timeout(Some(timeout))?;
         match self.read_message() {
             Ok(m) if m.get("event").is_some() => Ok(Some(m)),
@@ -337,21 +349,78 @@ impl Client {
     }
 
     fn read_message(&mut self) -> Result<Value, ClientError> {
-        let mut len = [0u8; 4];
-        self.stream.read_exact(&mut len)?;
-        let n = u32::from_be_bytes(len) as usize;
+        self.fill(4)?;
+        let n = self
+            .partial
+            .first_chunk::<4>()
+            .map_or(0, |l| u32::from_be_bytes(*l) as usize);
         if n > MAX_MESSAGE {
+            self.poisoned = true;
             return Err(ClientError::Protocol(format!("a {n}-octet message")));
         }
-        let mut body = vec![0u8; n];
-        self.stream.read_exact(&mut body)?;
-        serde_json::from_slice(&body).map_err(|e| ClientError::Protocol(e.to_string()))
+        self.fill(4 + n)?;
+        let message = std::mem::take(&mut self.partial);
+        serde_json::from_slice(&message[4..]).map_err(|e| {
+            self.poisoned = true;
+            ClientError::Protocol(e.to_string())
+        })
+    }
+
+    /// Read until `partial` has `n` octets; what came stays there when the
+    /// wait ends before.
+    fn fill(&mut self, n: usize) -> std::io::Result<()> {
+        let mut got = self.partial.len();
+        if got >= n {
+            return Ok(());
+        }
+        self.partial.resize(n, 0);
+        let end = loop {
+            if got == n {
+                break Ok(());
+            }
+            match self.stream.read(&mut self.partial[got..]) {
+                Ok(0) => break Err(std::io::ErrorKind::UnexpectedEof.into()),
+                Ok(k) => got += k,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        self.partial.truncate(got);
+        end
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait that ends in the middle of a message loses none of it.
+    #[test]
+    fn a_timeout_mid_message_keeps_the_framing() {
+        let (ours, mut peer) = UnixStream::pair().unwrap();
+        let mut c = Client {
+            stream: Conn::Unix(ours),
+            next_operation: 0,
+            events: VecDeque::new(),
+            tenant: None,
+            request_timeout: None,
+            poisoned: false,
+            partial: Vec::new(),
+        };
+        let f = frame(&json!({"event": "dtls.ready"})).unwrap();
+        for cut in [2, 9] {
+            peer.write_all(&f[..cut]).unwrap();
+            let wait = Duration::from_millis(20);
+            assert!(c.next_event(wait).unwrap().is_none());
+            peer.write_all(&f[cut..]).unwrap();
+            let e = c.next_event(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(e["event"], "dtls.ready");
+        }
+        // Not the protocol: the connection is given up.
+        peer.write_all(&[0xff; 4]).unwrap();
+        assert!(c.next_event(Duration::from_secs(5)).is_err());
+        assert!(c.call("hello", Value::Null).is_err());
+    }
 
     /// The fixtures (`fixtures/*.json`) are valid messages of the protocol:
     /// each request has `op` and `v`, each reply `ok`, each event `event`.

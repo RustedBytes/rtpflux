@@ -540,9 +540,6 @@ fn start_native(
         );
     }
     control.set_pcm_dir(c.pcm_dir.clone());
-    crate::pcm::shard::configure(config.runtime.pcm_shards);
-    crate::relay::set_audio(config.audio.relay());
-    preload_denoisers(config);
     let link = control.native_link().map_err(|source| StartError::Link {
         what: "the native API",
         source,
@@ -733,6 +730,10 @@ impl Daemon {
         let (stream_addrs, stream_threads) = start_streams(&mut control, config, &stop)?;
         let mut metrics_threads = Vec::new();
         metrics_threads.extend(stream_threads);
+        // For every call, whichever API makes it.
+        crate::pcm::shard::configure(config.runtime.pcm_shards);
+        crate::relay::set_audio(config.audio.relay());
+        preload_denoisers(config);
         let (native_addrs, native_threads) = start_native(&mut control, config, &stop)?;
         metrics_threads.extend(native_threads);
         // After the ledger: the journal's outcomes go back in it.

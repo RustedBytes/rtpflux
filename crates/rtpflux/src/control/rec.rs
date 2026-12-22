@@ -31,6 +31,34 @@ impl Control {
             .collect()
     }
 
+    /// Recording `rid` of endpoint `id` was started: the files it is in are
+    /// noted, and it is paused at once while the endpoint's digits are
+    /// sensitive.
+    pub(super) fn recording_started(&mut self, id: &str, rid: &str) -> Result<(), NativeError> {
+        let Some(ep) = self.native.endpoints.get(id).cloned() else {
+            return Ok(());
+        };
+        let files: Vec<String> = self
+            .endpoint_sections(&ep)
+            .iter()
+            .filter_map(|s| self.extras.get(s)?.recording.clone())
+            .collect();
+        if let Some(r) = self.native.recordings.get_mut(rid) {
+            for f in files {
+                if !r.sources.contains(&f) {
+                    r.sources.push(f);
+                }
+            }
+        }
+        if self.native.ivr.get(id).is_some_and(|i| i.sensitive) {
+            if let Some(i) = self.native.ivr.get_mut(id) {
+                i.recording_paused = true;
+            }
+            self.pause_capture(&ep, true)?;
+        }
+        Ok(())
+    }
+
     /// Pause (or resume) the recording of `ep`'s media, confirmed by the
     /// media workers before it counts. `Ok(false)`: nothing to change.
     ///
@@ -154,6 +182,7 @@ impl Control {
 pub(super) fn recording_json(r: &super::native::Recording) -> Json {
     let mut v = json!(r);
     if let Some(o) = v.as_object_mut() {
+        o.remove("sources");
         let ended = r.state.ended();
         o.insert("finalized".to_owned(), json!(r.file.is_some()));
         o.insert(

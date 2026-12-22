@@ -327,6 +327,9 @@ pub(super) struct Journal {
     snapshot: u64,
     /// The last record's other state (to write it only when it changes).
     globals: Vec<u8>,
+    /// Records a failed write left out of the file (a full disk): written
+    /// before the next one, so that none is lost and their order kept.
+    unwritten: Vec<u8>,
     jobs: Sender<Job>,
     thread: Option<JoinHandle<()>>,
 }
@@ -379,6 +382,7 @@ impl Journal {
             bytes: 0,
             snapshot: snapshot.len() as u64,
             globals: Vec::new(),
+            unwritten: Vec::new(),
             jobs,
             thread: Some(thread),
         })
@@ -401,16 +405,28 @@ impl Journal {
 
     /// Append `r` (written, not synced: [`Self::release`] waits for it).
     ///
+    /// What a failed write leaves in the file is cut off again: a later
+    /// record after half of one would be unreadable, and with it all that
+    /// follow. The record itself is kept, and written with the next.
+    ///
     /// # Errors
     ///
     /// When it cannot be encoded or written.
     pub(super) fn append(&mut self, mut r: Record) -> std::io::Result<()> {
         self.seq += 1;
         r.seq = self.seq;
-        let mut line = serde_json::to_vec(&r).map_err(std::io::Error::other)?;
-        line.push(b'\n');
-        self.file.write_all(&line)?;
-        self.bytes += line.len() as u64;
+        serde_json::to_writer(&mut self.unwritten, &r).map_err(std::io::Error::other)?;
+        self.unwritten.push(b'\n');
+        // Whatever an earlier failure left that could not be cut off then.
+        if self.file.metadata()?.len() != self.bytes {
+            self.file.set_len(self.bytes)?;
+        }
+        if let Err(e) = self.file.write_all(&self.unwritten) {
+            let _ = self.file.set_len(self.bytes);
+            return Err(e);
+        }
+        self.bytes += self.unwritten.len() as u64;
+        self.unwritten = Vec::new();
         Ok(())
     }
 
@@ -438,7 +454,7 @@ impl Journal {
 
     /// Whether the journal is large enough to be compacted.
     pub(super) fn wants_compacting(&self) -> bool {
-        self.bytes > COMPACT_MIN.max(COMPACT_FACTOR * self.snapshot)
+        self.bytes + self.unwritten.len() as u64 > COMPACT_MIN.max(COMPACT_FACTOR * self.snapshot)
     }
 
     /// A new generation: the records go to a new file, and `snapshot`
@@ -461,6 +477,7 @@ impl Journal {
         self.file = file;
         self.generation = next;
         self.bytes = 0;
+        self.unwritten = Vec::new();
         self.snapshot = snapshot.len() as u64;
         let _ = self.jobs.send(Job::File(sync_file));
         let _ = self.jobs.send(Job::Snapshot {
@@ -628,6 +645,33 @@ mod tests {
         assert_eq!(last, 2);
         let ids: Vec<&str> = saved.endpoints.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["b", "c"]);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A write that fails halfway (a full disk) leaves no half record for
+    /// the next to be glued to, and its own record comes with the next.
+    #[test]
+    fn a_failed_write_loses_no_record() {
+        let d = dir("failed");
+        let state = d.join("state.json");
+        let mut j = Journal::begin(&state, 1, &snapshot(1)).unwrap();
+        let ep = |id: &str| Record {
+            endpoints: vec![(id.to_owned(), Some(endpoint(id)))],
+            ..Record::default()
+        };
+        j.append(ep("a")).unwrap();
+        // The disk "full": a read-only handle refuses the write. Half a
+        // record is left behind, as a short write leaves it.
+        let good = std::mem::replace(&mut j.file, File::open(path(&state, 1)).unwrap());
+        assert!(j.append(ep("b")).is_err());
+        j.file = good;
+        j.file.write_all(br#"{"seq":2,"endp"#).unwrap();
+        j.append(ep("c")).unwrap();
+        j.close();
+        let mut saved = crate::state::read(&state).unwrap().unwrap();
+        replay(&state, &mut saved);
+        let ids: Vec<&str> = saved.endpoints.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c"]);
         std::fs::remove_dir_all(&d).unwrap();
     }
 

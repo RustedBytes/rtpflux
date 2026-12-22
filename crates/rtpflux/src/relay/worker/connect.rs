@@ -47,6 +47,12 @@ impl Forwarded {
         f.data[..len].copy_from_slice(&packet[..len]);
         f
     }
+
+    /// The packet.
+    #[cfg(test)]
+    pub(crate) fn packet(&self) -> &[u8] {
+        &self.data[..usize::from(self.len)]
+    }
 }
 
 /// Where a connected leg's packets go on another worker.
@@ -59,8 +65,10 @@ pub(super) struct RemoteLeg {
     /// For the fast path: this leg's relay address and settled peer
     /// (`mine`, published for the other worker) and the other's
     /// (`theirs`); read and written only by the offload sweep.
-    pub(super) mine: Arc<Mutex<Option<Published>>>,
-    pub(super) theirs: Arc<Mutex<Option<Published>>>,
+    pub(super) mine: Arc<Mutex<Shared>>,
+    pub(super) theirs: Arc<Mutex<Shared>>,
+    /// `theirs` as the last sweep saw it.
+    seen: Shared,
 }
 
 /// The references a worker holds to each published cell (its RTP and RTCP
@@ -70,6 +78,16 @@ const OWN_REFS: usize = 2;
 /// A connected leg's (relay address, settled peer address, `rtcp-mux`),
 /// as the other worker needs it to send there from the kernel.
 pub type Published = (SocketAddr, SocketAddr, bool);
+
+/// What a worker tells the other of its connected leg.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Shared {
+    /// Its addresses, while the kernel may send there.
+    pub(super) at: Option<Published>,
+    /// Packets the kernel relayed from it (to the other's party), so far:
+    /// the other worker does not see them.
+    pub(super) carried: u64,
+}
 
 /// One side of a connection across workers, as installed in a worker.
 pub struct RemoteEnd {
@@ -83,8 +101,8 @@ pub struct RemoteEnd {
     pub peer_wake: Arc<EventFd>,
     /// This leg's and the other's published addresses (see
     /// [`RemoteLeg`]).
-    pub mine: Arc<Mutex<Option<Published>>>,
-    pub theirs: Arc<Mutex<Option<Published>>>,
+    pub mine: Arc<Mutex<Shared>>,
+    pub theirs: Arc<Mutex<Shared>>,
     /// Converting this party's media for the other (`None`: as it is).
     pub transcode: Option<crate::relay::Transcode>,
 }
@@ -269,6 +287,7 @@ impl Worker {
                     wake: Arc::clone(&end.peer_wake),
                     mine: Arc::clone(&end.mine),
                     theirs: Arc::clone(&end.theirs),
+                    seen: Shared::default(),
                 });
             }
         }
@@ -315,8 +334,8 @@ impl Worker {
     /// detach a leg whose other worker let go of the connection (its call
     /// ended), taking its call off the fast path.
     pub(super) fn sweep_remote(&mut self, now: u64) {
-        let mut gone = Vec::new();
-        for (slot, r) in self.remote.slots() {
+        let (mut gone, mut moved, mut heard) = (Vec::new(), Vec::new(), Vec::new());
+        for (slot, r) in self.remote.slots_mut() {
             let Some(r) = r else { continue };
             if slot.is_rtcp() {
                 continue;
@@ -336,15 +355,33 @@ impl Worker {
             // Only a settled, plain leg (the kernel does no SRTP).
             let plain = self.crypto.get(slot).is_none_or(Option::is_none);
             let muxed = self.muxed.get(slot).copied().unwrap_or(false);
+            // Nor one something plays to (what comes is held back here).
+            let free = plain && !self.hold.held(slot.index());
             let published = match (local, leg) {
-                (Some(l), Some(leg)) if plain && leg.latch.settled(now) => {
+                (Some(l), Some(leg)) if free && leg.latch.settled(now) => {
                     leg.latch.target().map(|t| (l, t, muxed))
                 }
                 _ => None,
             };
             if let Ok(mut m) = r.mine.lock() {
-                *m = published;
+                m.at = published;
             }
+            let theirs = r.theirs.lock().map_or(r.seen, |t| *t);
+            if theirs.at != r.seen.at {
+                moved.push(slot);
+            }
+            if theirs.carried != r.seen.carried {
+                heard.push(slot);
+            }
+            r.seen = theirs;
+        }
+        // Its kernel flow goes to where the other party was: offered again
+        // with the new address.
+        if !moved.is_empty() {
+            self.keep_in_userspace(&moved);
+        }
+        for slot in heard {
+            self.mark_sent(slot, now);
         }
         for slot in gone {
             for s in [slot, slot.rtcp()] {
@@ -361,7 +398,7 @@ impl Worker {
     /// (its relay address, its settled peer), once published.
     pub(super) fn remote_target(&self, slot: Slot) -> Option<Published> {
         let r = self.remote.get(slot)?.as_ref()?;
-        r.theirs.lock().ok().and_then(|t| *t)
+        r.theirs.lock().ok().and_then(|t| t.at)
     }
 
     /// Wake the workers this batch passed packets to.
@@ -401,6 +438,10 @@ impl Worker {
                     taken += 1;
                     let i = n;
                     let len = usize::from(f.len);
+                    // Held back while something plays to its receiver.
+                    if !f.slot.is_rtcp() && self.hold.held(f.slot.index()) {
+                        continue;
+                    }
                     let Some(dst) = self.target_of(f.slot) else {
                         self.stats.dropped.fetch_add(1, Ordering::Relaxed);
                         continue;

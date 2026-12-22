@@ -16,7 +16,7 @@ is doing right now: traffic, calls, statistics and recent log lines. It is
    read -s -p "Password: " pw && echo "$pw" | rtpflux --webui-hash; unset pw
    ```
 
-   It prints a line like `sha256:3f1c…:9a07…`.
+   It prints a line like `pbkdf2-sha256:…`.
 
 2. Add a `[webui]` section to the configuration:
 
@@ -24,7 +24,7 @@ is doing right now: traffic, calls, statistics and recent log lines. It is
    [webui]
    listen = "127.0.0.1:8090"
    user = "admin"
-   password_hash = "sha256:3f1c…:9a07…"
+   password_hash = "pbkdf2-sha256:…"
    ```
 
 3. Restart rtpflux and open `http://127.0.0.1:8090/`. The browser asks

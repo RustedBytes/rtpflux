@@ -58,7 +58,7 @@ within the first seconds of the call, and Bob's audio reaches Alice.
 
 A call whose media has stopped in **both** directions for
 `[sessions] timeout` seconds (default 60) after its answer is ended and
-its ports freed; an offer never answered ends after `offer_timeout`
+its ports freed (a section alone when the others go on); an offer never answered ends after `offer_timeout`
 (default an hour). This cleans up calls whose `delete` never arrived.
 
 A call on hold (either side `sendonly`, `recvonly`, `inactive` or
@@ -132,6 +132,8 @@ instead. rtpflux takes part in that handshake on each side that uses it:
 - It checks the peer's certificate against the peer's `a=fingerprint`.
   There is no certificate-authority check; the fingerprint is what
   matters, as in WebRTC.
+- As the client, it sends its first flight again every second until the
+  peer answers, so a peer that is slow to open its port is still reached.
 - It takes the DTLS role the `a=setup` exchange gives it. It answers an
   `actpass` offer as the server (`passive`), and offers `actpass` itself.
   The `DTLS` option changes that: `passive` or `active` in what it offers

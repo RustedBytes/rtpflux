@@ -332,6 +332,7 @@ fn convert_all<'env>(
                 MediaEventKind::RecordingDone {
                     file,
                     uploaded,
+                    source: Some(job.pcap.to_string_lossy().into_owned()),
                     tracks: Vec::new(),
                     errors: Vec::new(),
                 },
@@ -340,7 +341,22 @@ fn convert_all<'env>(
     };
     for job in jobs {
         if let Some(mix) = &job.mix {
-            super::mixrec::run(mix, &job.conversion, store, events, uploads);
+            // As below: a panic loses this recording's audio files, not the
+            // conversion thread (the spools are kept).
+            let run = std::panic::AssertUnwindSafe(|| {
+                super::mixrec::run(mix, &job.conversion, store, events, uploads);
+            });
+            if std::panic::catch_unwind(run).is_err()
+                && let Some(ev) = events
+            {
+                ev.emit(
+                    Subject::Recording(mix.recording_id.clone()),
+                    MediaEventKind::Failed {
+                        what: "recording",
+                        reason: "the conversion panicked".to_owned(),
+                    },
+                );
+            }
             continue;
         }
         if !job.last && resumable {
@@ -380,8 +396,8 @@ fn convert_all<'env>(
                 }
                 if job.last {
                     uploads.run(move || {
-                        let left = store.keep(&files, &job.conversion.meta);
-                        let uploaded = store.uploads().then_some(left.is_empty());
+                        let missing = store.keep(&files, &job.conversion.meta);
+                        let uploaded = store.uploads().then_some(missing.is_empty());
                         let file = files.first().map(|f| f.display().to_string());
                         report(&job, file, uploaded);
                     });

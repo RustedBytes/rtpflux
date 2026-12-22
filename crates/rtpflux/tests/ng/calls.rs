@@ -4,7 +4,7 @@
 use crate::common::*;
 use rtpflux_ng::bencode::Value;
 use std::net::{SocketAddr, UdpSocket};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[test]
 fn offer_answer_media_delete() {
@@ -1187,4 +1187,137 @@ fn the_answerers_delete_ends_the_unanswered_branches() {
         "no branch is left: {}",
         String::from_utf8_lossy(&out)
     );
+}
+
+/// Audio at `audio` and a camera at `video` (0: declined).
+fn av_sdp(audio: u16, video: u16) -> Vec<u8> {
+    let mut s = sdp_for(audio);
+    s.extend_from_slice(
+        format!("m=video {video} RTP/AVP 96\r\na=rtpmap:96 VP8/90000\r\na=sendrecv\r\n").as_bytes(),
+    );
+    s
+}
+
+/// Audio from `x` to `rx` heard by `y`, every 100 ms for `secs`.
+fn talk(x: &UdpSocket, rx: SocketAddr, y: &UdpSocket, secs: u64) {
+    let mut buf = [0u8; 2048];
+    let end = Instant::now() + Duration::from_secs(secs);
+    let mut seq = 0;
+    while Instant::now() < end {
+        x.send_to(&rtp(seq), rx).unwrap();
+        y.recv_from(&mut buf).expect("the call goes on");
+        seq += 1;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A section that carries nothing (a declined camera; one a re-INVITE adds
+/// and nobody answers) times out alone: the audio goes on. The dialog ends
+/// with its last section.
+#[test]
+fn a_silent_section_ends_alone() {
+    let srv = server_with(16_700, "timeout = 1\noffer_timeout = 2");
+    let client = endpoint();
+    let (a, b) = (endpoint(), endpoint());
+    let port = |s: &UdpSocket| s.local_addr().unwrap().port();
+    let alice = (&b"alice"[..], None);
+    let both = (&b"alice"[..], Some(&b"bob"[..]));
+    // Declined from the start.
+    exchange_sdp(
+        &client,
+        srv.addr,
+        "s1",
+        b"offer",
+        alice,
+        &av_sdp(port(&a), 40_002),
+    );
+    let to_a = exchange_sdp(
+        &client,
+        srv.addr,
+        "s2",
+        b"answer",
+        both,
+        &av_sdp(port(&b), 0),
+    );
+    let for_a = SocketAddr::from(([127, 0, 0, 1], m_ports(&to_a)[0]));
+    talk(&a, for_a, &b, 3);
+    // Added again, never answered.
+    exchange_sdp(
+        &client,
+        srv.addr,
+        "s3",
+        b"offer",
+        both,
+        &av_sdp(port(&a), 40_002),
+    );
+    talk(&a, for_a, &b, 4);
+    // Added and answered: a section made anew.
+    let to_b = exchange_sdp(
+        &client,
+        srv.addr,
+        "s4",
+        b"offer",
+        both,
+        &av_sdp(port(&a), 40_002),
+    );
+    assert_ne!(m_ports(&to_b)[1], 0, "the camera is offered");
+    let to_a = exchange_sdp(
+        &client,
+        srv.addr,
+        "s5",
+        b"answer",
+        both,
+        &av_sdp(port(&b), 40_004),
+    );
+    assert_eq!(m_ports(&to_a)[0], for_a.port());
+    assert_ne!(m_ports(&to_a)[1], 0);
+    // All silent: the dialog ends.
+    std::thread::sleep(Duration::from_secs(3));
+    let query = request(
+        "s6",
+        &[
+            ("command", V::S(b"query")),
+            ("call-id", V::S(b"reinvite@example")),
+        ],
+    );
+    assert_eq!(call(&client, srv.addr, &query).0, "error");
+}
+
+/// A re-offer or answer whose SDP cannot be written (`media-address` of
+/// another family) leaves the live call's media where it was.
+#[test]
+fn a_refused_media_address_leaves_the_call_alone() {
+    let srv = server(16_800);
+    let client = endpoint();
+    let (a, b, stranger) = (endpoint(), endpoint(), endpoint());
+    let port = |s: &UdpSocket| s.local_addr().unwrap().port();
+    let both = (&b"alice"[..], Some(&b"bob"[..]));
+    let to_b = exchange_sdp(
+        &client,
+        srv.addr,
+        "m1",
+        b"offer",
+        (b"alice", None),
+        &sdp_for(port(&a)),
+    );
+    let to_a = exchange_sdp(&client, srv.addr, "m2", b"answer", both, &sdp_for(port(&b)));
+    let (for_a, for_b) = (relay_addr(&to_a), relay_addr(&to_b));
+    both_ways(&a, for_a, &b, for_b, 1);
+    for (cookie, command) in [("m3", &b"offer"[..]), ("m4", b"answer")] {
+        let refused = request(
+            cookie,
+            &[
+                ("command", V::S(command)),
+                ("call-id", V::S(b"reinvite@example")),
+                ("from-tag", V::S(b"alice")),
+                ("to-tag", V::S(b"bob")),
+                ("sdp", V::S(&sdp_for(port(&stranger)))),
+                ("media-address", V::S(b"2001:db8::1")),
+                ("flags", V::L(&[b"trust-address"])),
+                ("endpoint-learning", V::S(b"off")),
+            ],
+        );
+        assert_eq!(call(&client, srv.addr, &refused).0, "error");
+        both_ways(&a, for_a, &b, for_b, 2);
+    }
 }

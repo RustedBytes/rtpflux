@@ -409,7 +409,8 @@ impl<T: FlowTable, N: Network> Offload<T, N> {
                     if installed.get(&call).is_some_and(|i| i.records) {
                         self.drain(&installed, &owners);
                     }
-                    if let Some(i) = installed.remove(&call) {
+                    if let Some(mut i) = installed.remove(&call) {
+                        self.report(call, &mut i);
                         for k in i.keys {
                             owners.remove(&k);
                             if let Err(e) = self.fp.remove(k) {
@@ -455,6 +456,7 @@ impl<T: FlowTable, N: Network> Offload<T, N> {
         match self.install(&dirs) {
             Ok((keys, hops)) => {
                 if let Some(i) = installed.get_mut(&call) {
+                    self.report(call, i);
                     for old in i.keys {
                         if !keys.contains(&old) {
                             if let Err(e) = self.fp.remove(old) {
@@ -466,10 +468,13 @@ impl<T: FlowTable, N: Network> Offload<T, N> {
                     for k in keys {
                         owners.insert(k, call);
                     }
-                    if i.keys != keys {
-                        i.keys = keys;
-                        i.packets = [0; 2];
-                        i.octets = [0; 2];
+                    // A flow that stays keeps its counters.
+                    for (d, k) in keys.into_iter().enumerate() {
+                        if i.keys[d] != k {
+                            i.keys[d] = k;
+                            i.packets[d] = 0;
+                            i.octets[d] = 0;
+                        }
                     }
                     i.records = records(&dirs);
                     i.dirs = dirs;
@@ -479,7 +484,8 @@ impl<T: FlowTable, N: Network> Offload<T, N> {
             }
             Err(why) => {
                 // It cannot stay in the kernel: back to the worker.
-                if let Some(i) = installed.remove(&call) {
+                if let Some(mut i) = installed.remove(&call) {
+                    self.report(call, &mut i);
                     for k in i.keys {
                         if let Err(e) = self.fp.remove(k) {
                             log::warn!("call {call}: {e}");
@@ -540,37 +546,35 @@ impl<T: FlowTable, N: Network> Offload<T, N> {
     /// A report that cannot be queued (the worker's queue is full) is not
     /// lost: the next poll reports from where the last delivered one left.
     fn poll(&mut self, installed: &mut HashMap<CallId, Installed>) {
-        let mut touched = Vec::new();
-        for (&call, i) in installed.iter() {
-            let (mut now_p, mut now_b) = (i.packets, i.octets);
-            for (d, k) in i.keys.into_iter().enumerate() {
-                // What a counted frame has beyond its UDP payload: Ethernet,
-                // IP (no options or extension headers) and UDP headers.
-                let overhead = headers_len(&k) as u64;
-                if let Ok(Some(s)) = self.fp.stats(k) {
-                    now_p[d] = now_p[d].max(s.packets);
-                    now_b[d] = now_b[d].max(s.bytes.saturating_sub(s.packets * overhead));
-                }
-            }
-            if now_p != i.packets {
-                touched.push((i.shard, call, now_p, now_b));
+        for (&call, i) in installed.iter_mut() {
+            self.report(call, i);
+        }
+    }
+
+    /// Report what the kernel relayed of `call` since the last report (also
+    /// the last time, before its flows go).
+    fn report(&mut self, call: CallId, i: &mut Installed) {
+        let (mut now_p, mut now_b) = (i.packets, i.octets);
+        for (d, k) in i.keys.into_iter().enumerate() {
+            // What a counted frame has beyond its UDP payload: Ethernet,
+            // IP (no options or extension headers) and UDP headers.
+            let overhead = headers_len(&k) as u64;
+            if let Ok(Some(s)) = self.fp.stats(k) {
+                now_p[d] = now_p[d].max(s.packets);
+                now_b[d] = now_b[d].max(s.bytes.saturating_sub(s.packets * overhead));
             }
         }
-        for (shard, call, now_p, now_b) in touched {
-            let Some(i) = installed.get_mut(&call) else {
-                continue;
-            };
-            let packets = [0, 1].map(|d| now_p[d].saturating_sub(i.packets[d]));
-            let octets = [0, 1].map(|d| now_b[d].saturating_sub(i.octets[d]));
-            let cmd = Command::Touch {
-                call,
-                packets,
-                octets,
-            };
-            if self.notify(shard, cmd) {
-                i.packets = now_p;
-                i.octets = now_b;
-            }
+        if now_p == i.packets {
+            return;
+        }
+        let cmd = Command::Touch {
+            call,
+            packets: [0, 1].map(|d| now_p[d].saturating_sub(i.packets[d])),
+            octets: [0, 1].map(|d| now_b[d].saturating_sub(i.octets[d])),
+        };
+        if self.notify(i.shard, cmd) {
+            i.packets = now_p;
+            i.octets = now_b;
         }
     }
 
@@ -736,7 +740,7 @@ pub(super) mod tests {
         pub(in crate::relay) stats: HashMap<FlowKey, FlowStats>,
         /// Samples in the recording ring (`RecordSample` bytes).
         pub(in crate::relay) records: Vec<Vec<u8>>,
-        fail_at: Option<usize>,
+        pub(in crate::relay) fail_at: Option<usize>,
     }
 
     #[derive(Clone, Default)]
@@ -1169,5 +1173,48 @@ pub(super) mod tests {
         assert_eq!(mac_towards_b(), [2, 0, 0, 0, 0, 7], "the new MAC");
         assert_eq!(installed[&CallId::of(7)].hops[0].mac, [2, 0, 0, 0, 0, 7]);
         MOVED.store(false, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn a_kept_flow_is_not_counted_twice() {
+        let (mut o, table, _, (cmds, _)) = offload(&["eth0"]);
+        let d = dirs("10.0.0.1:30000", "10.0.0.1:30002", "192.0.2.20:5000");
+        let (keys, hops) = o.install(&d).unwrap();
+        let mut owners = HashMap::from([(keys[0], CallId::of(7)), (keys[1], CallId::of(7))]);
+        let mut installed = HashMap::from([(
+            CallId::of(7),
+            Installed {
+                shard: 0,
+                keys,
+                packets: [0; 2],
+                octets: [0; 2],
+                records: false,
+                dirs: Box::new(d),
+                hops,
+            },
+        )]);
+        let ov = headers_len(&keys[0]) as u64;
+        table.0.lock().unwrap().stats.insert(
+            keys[0],
+            FlowStats {
+                packets: 1000,
+                bytes: 1000 * (ov + 160),
+                last_ns: 0,
+            },
+        );
+        o.poll(&mut installed);
+        let Ok(Command::Touch { packets, .. }) = cmds.try_recv() else {
+            panic!()
+        };
+        assert_eq!(packets, [1000, 0]);
+        // B moves (ICE): only B's key changes.
+        let d2 = dirs("10.0.0.1:30000", "10.0.0.1:30002", "192.0.2.21:5000");
+        o.update(CallId::of(7), Box::new(d2), &mut installed, &mut owners);
+        assert_eq!(installed[&CallId::of(7)].keys[0], keys[0]);
+        o.poll(&mut installed);
+        assert!(
+            cmds.try_recv().is_err(),
+            "nothing new relayed, yet reported again"
+        );
     }
 }

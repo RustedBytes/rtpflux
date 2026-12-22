@@ -377,7 +377,15 @@ pub struct Recording {
     pub mixer_id: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mix: Option<super::mixrec::MixRec>,
+    /// The files its packets are recorded in, one per media section: what
+    /// its outcome is known by (it may come after the next recording
+    /// began). Not shown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
 }
+
+/// Tombstones `endpoint.list` names, at most (the latest).
+const LISTED_TOMBS: usize = 1000;
 
 /// An endpoint destroyed: by whom, its generation, and when.
 #[derive(Debug, Clone)]
@@ -955,7 +963,12 @@ impl Native {
                         && let Some(t) = self.tombs.remove(&id)
                         && let Some(x) = t.external_id
                     {
-                        self.external_tombs.remove(&(t.tenant, x));
+                        // Unless a later endpoint of that id was destroyed
+                        // since: its tombstone still guards it.
+                        let key = (t.tenant, x);
+                        if self.external_tombs.get(&key).is_some_and(|e| *e == id) {
+                            self.external_tombs.remove(&key);
+                        }
                     }
                 }
             }
@@ -1010,6 +1023,9 @@ impl Native {
                 self.journal_evicted = old;
             }
             self.journal.push_back((seq, event.clone()));
+        } else if journaled {
+            // None are kept: a cursor before this one has missed it.
+            self.journal_evicted = seq;
         }
         let tenant = event
             .get("tenant")
@@ -1433,7 +1449,7 @@ impl Control {
             "endpoint.list" => Ok(self.native_list(req.tenant)),
             "endpoint.lookup" => self.native_lookup(req),
             "inventory.list" => self.native_inventory(req),
-            "recovery.report" => Ok(self.native_recovery()),
+            "recovery.report" => Ok(self.native_recovery(req.tenant)),
             "recording.query" => self.native_recording(req),
             "recording.pause" => self.native_record_pause(req, true),
             "recording.resume" => self.native_record_pause(req, false),
@@ -2136,17 +2152,22 @@ impl Control {
             .filter(|e| e.tenant == tenant)
             .collect();
         eps.sort_by_key(|e| e.generation);
-        let destroyed: Vec<Json> = self
+        // The latest ones: with a ledger, tombstones are kept for a day,
+        // and all of them would outgrow a message.
+        let mut destroyed: Vec<Json> = self
             .native
             .tomb_order
             .iter()
+            .rev()
             .filter_map(|id| {
                 let t = self.native.tombs.get(id)?;
                 (t.tenant == tenant).then(
                     || json!({"endpoint_id": id, "generation": t.generation, "reason": t.reason}),
                 )
             })
+            .take(LISTED_TOMBS)
             .collect();
+        destroyed.reverse();
         json!({
             "endpoints": eps.iter().map(|e| Self::endpoint_snapshot(e)).collect::<Vec<_>>(),
             "destroyed": destroyed,
@@ -2244,6 +2265,14 @@ impl Control {
         }
         self.not_echoing(&a)?;
         self.not_echoing(&b)?;
+        for ep in [&a, &b] {
+            if self.in_mixer(&ep.id) {
+                return Err(NativeError::new(
+                    Code::Conflict,
+                    format!("endpoint {} is in a mixer (mixer.remove first)", ep.id),
+                ));
+            }
+        }
         // Checked before anything changes: a refusal leaves both
         // endpoints' bridges as they were.
         if let Some(why) = self.unbridgeable(
@@ -2484,6 +2513,19 @@ impl Control {
             }
             return Ok(json!({"recording": false, "recording_id": ep.recording, "warnings": []}));
         }
+        // Paused (by the controller, or for sensitive digits): started again
+        // it stays so, never captured behind a `paused`.
+        if start
+            && let Some(id) = &ep.recording
+            && self
+                .native
+                .recordings
+                .get(id)
+                .is_some_and(|r| r.state.paused())
+        {
+            return Ok(json!({"recording": true, "recording_id": id,
+                "warnings": ["the recording is paused (recording.resume)"]}));
+        }
         let mut entries = if start { options(req)? } else { Vec::new() };
         entries.push((b"call-id".to_vec(), bytes(ep.session.as_bytes())));
         entries.push((b"from-tag".to_vec(), bytes(ep.id.as_bytes())));
@@ -2519,6 +2561,7 @@ impl Control {
                         pauses: Vec::new(),
                         mixer_id: None,
                         mix: None,
+                        sources: Vec::new(),
                     },
                 );
                 id
@@ -2537,6 +2580,9 @@ impl Control {
         };
         if let Some(e) = self.native.endpoints.get_mut(&ep.id) {
             e.recording = Some(id.clone());
+        }
+        if start {
+            self.recording_started(&ep.id, &id)?;
         }
         Ok(json!({"recording": start, "recording_id": id, "warnings": warnings}))
     }
@@ -2900,7 +2946,7 @@ impl Control {
                 },
                 json!({"reason": what, "detail": reason,
                        "recording_id": (*what == "recording")
-                           .then(|| self.recording_ended(&e.subject, None, None, Some(reason)))
+                           .then(|| self.recording_ended(&e.subject, None, None, None, Some(reason)))
                            .flatten()}),
             ),
             MediaEventKind::ActiveSpeaker { mixer } => {
@@ -2916,14 +2962,19 @@ impl Control {
                 self.native.taps.remove(stream);
                 ("stream.ended", json!({"stream_id": stream}))
             }
-            MediaEventKind::RecordingDone { file, uploaded, .. } => (
+            MediaEventKind::RecordingDone {
+                file,
+                uploaded,
+                source,
+                ..
+            } => (
                 if file.is_some() {
                     "recording.completed"
                 } else {
                     "recording.failed"
                 },
                 json!({"file": file, "uploaded": uploaded,
-                       "recording_id": self.recording_ended(&e.subject, file.as_ref(), *uploaded, None)}),
+                       "recording_id": self.recording_ended(&e.subject, source.as_deref(), file.as_ref(), *uploaded, None)}),
             ),
         };
         self.route_event(e, ty, data);
@@ -3253,14 +3304,17 @@ impl Control {
 impl Control {
     /// The endpoints, to be saved with the dialogs.
     pub(super) fn saved_endpoints(&self) -> Vec<crate::state::SavedEndpoint> {
-        let mut v: Vec<crate::state::SavedEndpoint> =
-            self.native.endpoints.values().map(saved_endpoint).collect();
+        let mut v: Vec<crate::state::SavedEndpoint> = self
+            .native
+            .endpoints
+            .values()
+            .map(|e| saved_endpoint(e, self.native.ivr.get(&e.id)))
+            .collect();
         v.sort_by_key(|e| e.generation);
         v
     }
 }
 
-/// An endpoint as the state file keeps it.
 /// An endpoint the relay offered has no media until its answer is
 /// applied: what needs its media is refused until then (`conflict`, not
 /// the media layer's "unknown call": the endpoint is there).
@@ -3278,7 +3332,11 @@ fn answered(ep: &Endpoint) -> Result<(), NativeError> {
     }
 }
 
-pub(super) fn saved_endpoint(e: &Endpoint) -> crate::state::SavedEndpoint {
+/// An endpoint (and its IVR state) as the state file keeps it.
+pub(super) fn saved_endpoint(
+    e: &Endpoint,
+    ivr: Option<&super::ivr::Ivr>,
+) -> crate::state::SavedEndpoint {
     let text = |b: &Option<Vec<u8>>| b.as_ref().map(|s| String::from_utf8_lossy(s).into_owned());
     {
         {
@@ -3312,6 +3370,11 @@ pub(super) fn saved_endpoint(e: &Endpoint) -> crate::state::SavedEndpoint {
                     .as_ref()
                     .and_then(|p| p.sdp.as_ref())
                     .map(|l| l.0.clone()),
+                sensitive: ivr.is_some_and(|i| i.sensitive),
+                recording_paused: ivr.is_some_and(|i| i.recording_paused),
+                dtmf_policy: ivr
+                    .filter(|i| i.policy != super::ivr::DtmfPolicy::default())
+                    .map(|i| i.policy.name().to_owned()),
             }
         }
     }
@@ -3410,6 +3473,16 @@ impl Control {
             }
             self.native.generation_seq = self.native.generation_seq.max(e.generation);
             self.native.endpoints.insert(e.id.clone(), ep);
+            let policy = e
+                .dtmf_policy
+                .as_deref()
+                .and_then(super::ivr::DtmfPolicy::parse);
+            if e.sensitive || e.recording_paused || policy.is_some() {
+                let ivr = self.native.ivr.entry(e.id.clone()).or_default();
+                ivr.sensitive = e.sensitive;
+                ivr.recording_paused = e.recording_paused;
+                ivr.policy = policy.unwrap_or_default();
+            }
         }
         // Those whose media is gone: destroyed (`ended`).
         self.native_reconcile("ended");
@@ -3742,8 +3815,10 @@ impl Control {
             for key in &m.participants {
                 if let Some(ep) = self.native.endpoints.get(key).cloned()
                     && let Ok((leg, ..)) = self.endpoint_audio(&ep)
+                    && let Err(e) = self.relay.pcm_stream(leg, None)
                 {
-                    self.relay.pcm_stream(leg, None).map_err(Error::from)?;
+                    // The mixer is gone: the others are still let go.
+                    log::warn!("native: mixer {id}: endpoint {key}: {e}");
                 }
             }
             return Ok(json!({"destroyed": true}));
@@ -3772,6 +3847,9 @@ impl Control {
                 Ok(json!({"removed": removed}))
             }
             _ => {
+                // Checked before anything changes: a refusal leaves the
+                // participant as it was.
+                let role = self.mixer_role(req, id)?;
                 let Some((_, m)) = self.native.mixers.get(&id) else {
                     return Err(NativeError::new(Code::NotFound, format!("mixer {id}")));
                 };
@@ -3795,8 +3873,7 @@ impl Control {
                 if let Some(d) = req.body.get("deafened").and_then(Json::as_bool) {
                     taken &= m.deafen(&ep.id, d);
                 }
-                let role = self.mixer_role(req, id)?;
-                if let (Some(role), Some((_, m))) = (role, self.native.mixers.get(&id)) {
+                if let Some(role) = role {
                     taken &= m.role(&ep.id, role);
                 }
                 if !taken {
@@ -3876,14 +3953,13 @@ impl Control {
         // The mix goes out under the SSRC a video room's answer declares
         // (`video::sdp::audio_ssrc`).
         let ssrc = crate::video::sdp::audio_ssrc(&ep.id);
-        if !self
-            .relay
-            .pcm_stream_as(leg, Some(end), Some(ssrc))
-            .map_err(Error::from)?
-        {
+        let joined = self.relay.pcm_stream_as(leg, Some(end), Some(ssrc));
+        if !matches!(joined, Ok(true)) {
+            // Not left a participant without media.
             if let Some((_, m)) = self.native.mixers.get_mut(&id) {
                 m.remove(&ep.id);
             }
+            joined.map_err(Error::from)?;
             return Err(NativeError::new(
                 Code::NotFound,
                 "the endpoint's media is gone",

@@ -406,7 +406,7 @@ impl Relay {
             s.wake.write(1)?;
             return Ok(true);
         }
-        let cells = [(); 2].map(|()| std::sync::Arc::new(std::sync::Mutex::new(None)));
+        let cells = [(); 2].map(|()| std::sync::Arc::default());
         let (tx_xy, rx_xy) = std::sync::mpsc::sync_channel(super::worker::FORWARD_QUEUE);
         let (tx_yx, rx_yx) = std::sync::mpsc::sync_channel(super::worker::FORWARD_QUEUE);
         let ends = [
@@ -846,6 +846,17 @@ impl VideoOut {
         self.tx
             .try_send(super::worker::Forwarded::new(slot, packet))
             .is_ok()
+    }
+
+    /// An output for unit tests, and what was queued to it since the last
+    /// call.
+    #[cfg(test)]
+    pub(crate) fn test(n: u32) -> (Self, impl Fn() -> Vec<Vec<u8>>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<super::worker::Forwarded>(64);
+        let wake = std::sync::Arc::new(nix::sys::eventfd::EventFd::new().unwrap());
+        let slot = Slot::new(n);
+        let queued = move || rx.try_iter().map(|f| f.packet().to_vec()).collect();
+        (VideoOut { slot, tx, wake }, queued)
     }
 
     /// Wake the worker for what was queued (once per batch).

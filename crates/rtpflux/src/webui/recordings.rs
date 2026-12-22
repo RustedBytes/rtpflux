@@ -195,8 +195,6 @@ fn streams(packets: &[Packet]) -> Vec<Value> {
         // count of distinct ones (for loss).
         ext_first: Option<i64>,
         ext_max: i64,
-        last_seq: Option<u16>,
-        cycles: i64,
     }
     let mut map: BTreeMap<(String, String, String, &'static str), S> = BTreeMap::new();
     for p in packets {
@@ -219,18 +217,17 @@ fn streams(packets: &[Packet]) -> Vec<Value> {
         if k == "RTP" {
             *s.pts.entry(p.head[1] & 0x7f).or_default() += 1;
             let seq = be16(&p.head[2..4]);
-            if let Some(last) = s.last_seq
-                && seq < last
-                && last - seq > 0x8000
-            {
-                s.cycles += 1;
-            }
-            let ext = s.cycles * 65_536 + i64::from(seq);
+            // The number nearest the highest seen (RFC 3550 A.1): one
+            // reordered across a wrap belongs before it.
+            let ext = if s.ext_first.is_none() {
+                i64::from(seq)
+            } else {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let newest = s.ext_max as u16;
+                s.ext_max + i64::from(seq.wrapping_sub(newest).cast_signed())
+            };
+            s.ext_max = s.ext_first.map_or(ext, |_| s.ext_max.max(ext));
             s.ext_first = Some(s.ext_first.map_or(ext, |f| f.min(ext)));
-            s.ext_max = s.ext_max.max(ext);
-            if s.last_seq.is_none_or(|l| seq.wrapping_sub(l) < 0x8000) {
-                s.last_seq = Some(seq);
-            }
         }
     }
     map.into_iter()
@@ -494,6 +491,14 @@ mod tests {
         assert_eq!(rtp_stream["packets"], 6);
         assert_eq!(rtp_stream["lost"], 1, "one lost across the wrap");
         assert_eq!(rtp_stream["ssrc"], "00000007");
+        // Late packets around the wrap are not losses.
+        let late: Vec<_> = [65_534u16, 0, 65_535, 1]
+            .iter()
+            .map(|seq| (a, relay, rtp(*seq, 7, 0)))
+            .collect();
+        let late = write(&dir, "late.pcap", &late);
+        assert_eq!(streams(&read(&late, 100).unwrap().0)[0]["lost"], 0);
+        std::fs::remove_file(&late).unwrap();
         let row = packet_row(6, &packets[6], packets[0].time_us);
         assert_eq!(
             (row["rtcp"].as_str(), row["n"].as_u64()),

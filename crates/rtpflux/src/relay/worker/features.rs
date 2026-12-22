@@ -10,9 +10,6 @@ pub(super) const BLOCK_MEDIA: u8 = 1;
 /// Blocked: its telephone events.
 pub(super) const BLOCK_DTMF: u8 = 2;
 
-/// Held back: the other side hears an announcement.
-pub(super) const BLOCK_PLAY: u8 = 4;
-
 /// Silenced: its audio replaced by silence (G.711), or held back (other
 /// codecs); telephone events pass.
 pub(super) const BLOCK_SILENCE: u8 = 8;
@@ -43,12 +40,11 @@ pub struct Playing {
 }
 
 /// An announcement in progress towards the peer of RTP slot `slot`;
-/// `other` is the slot whose media is held back meanwhile.
+/// What others send to it is held back meanwhile.
 #[derive(Debug)]
 pub(super) struct Playback {
     pub(super) call: CallId,
     pub(super) slot: Slot,
-    pub(super) other: Slot,
     pub(super) media: Playing,
     /// Where it is (`relay::play`).
     pub(super) cursor: crate::relay::play::Cursor,
@@ -160,11 +156,7 @@ impl Worker {
         let Some(c) = self.calls.get_mut(&call) else {
             return;
         };
-        let (to, other) = if leg == CallLeg::B {
-            (c.slots[2], c.slots[0])
-        } else {
-            (c.slots[0], c.slots[2])
-        };
+        let to = c.slots[leg.rtp_slot()];
         self.playbacks.retain(|p| p.slot != to);
         // Where to start: after the frames already played (a restart).
         let Some((media, cursor)) = media.and_then(|m| {
@@ -173,19 +165,10 @@ impl Worker {
         }) else {
             // Stopped: the other side's audio is let through again, unless
             // keys still play to the same side (they keep the hold).
-            if !self.hold.finish(Kind::Announcement, to.index())
-                && let Some(b) = self.blocked.get_mut(other)
-            {
-                *b &= !BLOCK_PLAY;
-            }
-            self.refresh_offload(call);
+            self.end_play(Kind::Announcement, to);
             return;
         };
-        self.hold.start(Kind::Announcement, to.index());
-        if let Some(b) = self.blocked.get_mut(other) {
-            *b |= BLOCK_PLAY;
-        }
-        self.refresh_offload(call);
+        self.start_play(Kind::Announcement, to);
         let now = self.now_ms();
         if let Some(s) = self.play_streams.get_mut(to)
             && s.is_none()
@@ -195,7 +178,6 @@ impl Worker {
         self.playbacks.push(Playback {
             call,
             slot: to,
-            other,
             media,
             cursor,
             next_ms: self.now_ms(),
@@ -207,15 +189,29 @@ impl Worker {
         self.playbacks.iter().map(|p| p.next_ms).min()
     }
 
-    /// What played of `kind` to `slot` ended: the other side's audio is let
+    /// Something of `kind` plays to `slot`: whoever sends there (its
+    /// call's other side, or the party it is `connect`ed to) is held back.
+    pub(super) fn start_play(&mut self, kind: Kind, slot: Slot) {
+        self.hold.start(kind, slot.index());
+        self.refresh_senders(slot);
+    }
+
+    /// What played of `kind` to `slot` ended: whoever sends there is let
     /// through again unless something else still plays there.
-    pub(super) fn end_play(&mut self, kind: Kind, slot: Slot, other: Slot, call: CallId) {
-        if !self.hold.finish(kind, slot.index())
-            && let Some(b) = self.blocked.get_mut(other)
-        {
-            *b &= !BLOCK_PLAY;
-        }
-        self.refresh_offload(call);
+    pub(super) fn end_play(&mut self, kind: Kind, slot: Slot) {
+        self.hold.finish(kind, slot.index());
+        self.refresh_senders(slot);
+    }
+
+    /// Whether what `slot`'s peer sends is held back while something plays
+    /// to the leg it goes to (on another worker, that worker holds it).
+    pub(super) fn held_for_play(&self, slot: Slot) -> bool {
+        self.remote.get(slot).is_none_or(Option::is_none)
+            && self
+                .legs
+                .get(slot)
+                .and_then(Option::as_ref)
+                .is_some_and(|l| self.hold.held(l.partner.index()))
     }
 
     /// Send the packets that are due; finish what has played out.
@@ -228,9 +224,9 @@ impl Worker {
                 continue;
             }
             let Some((at, n)) = p.cursor.next_frame() else {
-                let (slot, other, call) = (p.slot, p.other, p.call);
+                let slot = p.slot;
                 self.playbacks.swap_remove(k);
-                self.end_play(Kind::Announcement, slot, other, call);
+                self.end_play(Kind::Announcement, slot);
                 self.emit_media(
                     slot,
                     crate::relay::media_events::MediaEventKind::PlaybackEnded,
@@ -252,7 +248,7 @@ impl Worker {
             let keys = self.tone_plays.iter().any(|t| t.slot == slot && t.inband());
             let Some(Some(stream)) = self.play_streams.get_mut(slot) else {
                 let p = self.playbacks.swap_remove(k);
-                self.end_play(Kind::Announcement, p.slot, p.other, p.call);
+                self.end_play(Kind::Announcement, p.slot);
                 continue;
             };
             stream.advance(due, PLAY_PER_MS);
@@ -473,11 +469,13 @@ impl Worker {
 
     /// Whether the RTP packet `pkt` arriving on `slot` is held back.
     pub(super) fn held_back(&self, slot: Slot, pkt: &[u8]) -> bool {
-        let b = self.blocked.get(slot).copied().unwrap_or(0);
-        if b == 0 || slot.is_rtcp() {
+        if slot.is_rtcp() {
             return false;
         }
-        b & (BLOCK_MEDIA | BLOCK_PLAY) != 0 || (b & BLOCK_DTMF != 0 && self.is_event(slot, pkt))
+        let b = self.blocked.get(slot).copied().unwrap_or(0);
+        b & BLOCK_MEDIA != 0
+            || self.held_for_play(slot)
+            || (b & BLOCK_DTMF != 0 && self.is_event(slot, pkt))
     }
 
     /// Whether `pkt` from `slot` is a telephone event of the side.

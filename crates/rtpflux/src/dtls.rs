@@ -391,6 +391,20 @@ impl Association {
         !self.established && !self.failed
     }
 
+    /// Whether the association can go on with a peer signalled by
+    /// `remote`: it did not fail, and the certificate it has seen, if any,
+    /// is that peer's.
+    #[must_use]
+    pub fn serves(&self, remote: &[Option<Fingerprint>; MAX_FINGERPRINTS]) -> bool {
+        let remote: Vec<Fingerprint> = remote.iter().flatten().copied().collect();
+        !self.failed
+            && (remote.is_empty()
+                || self
+                    .peer_cert
+                    .as_deref()
+                    .is_none_or(|der| matches(&remote, der)))
+    }
+
     /// Collect what the engine produced, up to its next timer.
     fn drain(&mut self) {
         let buf = &mut self.out;

@@ -111,6 +111,7 @@ pub struct SavedTomb {
 /// An endpoint of the native API: its identity and negotiation state (its
 /// media is the created party of the same session and id).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts, as saved.
 pub struct SavedEndpoint {
     pub id: String,
     pub tenant: String,
@@ -165,6 +166,15 @@ pub struct SavedEndpoint {
     pub local_sdp_type: Option<String>,
     #[serde(default)]
     pub pending_sdp: Option<String>,
+    /// Its digits are sensitive (`endpoint.sensitive`), and its recording
+    /// is paused for that.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recording_paused: bool,
+    /// `dtmf.policy`, unless the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dtmf_policy: Option<String>,
 }
 
 /// A media subscription (`subscribe request`).
@@ -245,6 +255,9 @@ pub struct SavedSession {
     pub call_id: String,
     pub from_tag: String,
     pub to_tag: Option<String>,
+    /// Answered (known without a to-tag: a `publish`ed dialog has none).
+    #[serde(default)]
+    pub answered: bool,
     pub created: u64,
     pub dir: [usize; 2],
     pub media: Vec<Option<SavedMedia>>,
@@ -413,6 +426,16 @@ fn is_zero_pair(p: &[u8; 2]) -> bool {
 }
 
 impl SavedExtras {
+    /// Whether an announcement plays to leg `leg` at `now_ms` (one that
+    /// ran out stays noted until the next change).
+    #[must_use]
+    pub fn plays(&self, leg: usize, now_ms: u64) -> bool {
+        self.playing
+            .get(leg)
+            .and_then(Option::as_ref)
+            .is_some_and(|p| p.elapsed(now_ms).is_some())
+    }
+
     /// The recording's state (`lifecycle::Rec`).
     #[must_use]
     pub fn rec(&self) -> crate::lifecycle::Rec {

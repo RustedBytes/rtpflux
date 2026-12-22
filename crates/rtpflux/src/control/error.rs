@@ -34,6 +34,8 @@ pub enum RequestError {
     NoCodecLeft(usize),
     /// A request too large to encode.
     TooLarge,
+    /// The reply does not fit in a datagram.
+    ReplyTooLarge,
     /// A publish whose offer or answer cannot be made.
     BadPublish,
     /// Under `[ha]`, a command that would change a session holding native
@@ -109,6 +111,9 @@ impl fmt::Display for RequestError {
                 )
             }
             RequestError::TooLarge => f.write_str("request too large"),
+            RequestError::ReplyTooLarge => {
+                f.write_str("the reply does not fit in a datagram: ask for less (list: limit)")
+            }
             RequestError::BadPublish => f.write_str("publish: bad request"),
             RequestError::Protected => f.write_str(
                 "the call's endpoints are owned through the native API ([ha]): ng cannot change it",

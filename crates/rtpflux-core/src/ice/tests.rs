@@ -52,6 +52,8 @@ struct Net {
     drop: fn(u64, bool) -> bool,
     /// STUN requests that reached B.
     requests_to_b: usize,
+    /// Another address B is reached at.
+    alt: Option<SocketAddr>,
 }
 
 fn a_addr(c: u8) -> SocketAddr {
@@ -84,6 +86,7 @@ impl Net {
             seed: 1,
             drop: |_, _| false,
             requests_to_b: 0,
+            alt: None,
         }
     }
 
@@ -95,7 +98,7 @@ impl Net {
         } else {
             a_addr(comp_of(dst))
         };
-        if (self.drop)(self.now, to_b) || dst != there {
+        if (self.drop)(self.now, to_b) || (dst != there && Some(dst) != self.alt) {
             return;
         }
         let mut out = [0u8; 1500];
@@ -406,4 +409,92 @@ fn a_late_error_keeps_the_nomination() {
     a.on_stun(140, 1, b_addr(1), &msg[..n], &mut out);
     assert_eq!(a.pairs()[0].state, PairState::Succeeded);
     assert_eq!(a.selected(1), Some(b_addr(1)));
+}
+
+/// The check a peer at `src` sends agent A, answered or not.
+fn check_from(net: &mut Net, src: SocketAddr, use_candidate: bool) {
+    let mut out = [0u8; 1500];
+    let mut username = [0u8; 9];
+    username[..4].copy_from_slice(UA);
+    username[4] = b':';
+    username[5..].copy_from_slice(UB);
+    let mut tid = [0u8; 12];
+    next(&mut net.seed, &mut tid);
+    let len = stun::write_check(
+        &mut out,
+        &tid,
+        &stun::CheckRequest {
+            username: &username,
+            pwd: PA,
+            priority: 1,
+            role: Role::Controlling,
+            tiebreaker: 9,
+            use_candidate,
+        },
+    )
+    .unwrap();
+    let mut reply = [0u8; 1500];
+    let now = net.now;
+    let _ = net.a.on_stun(now, 1, src, &out[..len], &mut reply);
+}
+
+/// A valid pair nominated long after its check: its consent ran out
+/// meanwhile, so it is checked again, not used and lost at once.
+#[test]
+fn a_late_nomination_is_checked_again() {
+    let other = addr(3, 7001);
+    let mut a = agent(Role::Controlled, 1, (UA, PA), (UB, PB), 1);
+    a.add_remote(&host(1, b_addr(1)));
+    a.add_remote(&host(1, other));
+    let mut n = Net::new(a, Peer::Lite);
+    n.alt = Some(other);
+    n.run(40_000);
+    let first = n.a.target(1).unwrap();
+    let late = if first == other { b_addr(1) } else { other };
+    check_from(&mut n, late, true);
+    n.run(41_000);
+    assert_eq!(n.a.target(1), Some(late));
+    n.run(90_000);
+    assert_eq!(n.a.target(1), Some(late));
+    assert!(!n.a.consent_lost(1));
+}
+
+/// After a restart the old pair's consent runs out before a new pair is
+/// valid: the new one is used all the same.
+#[test]
+fn a_restart_outlives_the_old_consent() {
+    let mut n = wired(Role::Controlling, 1, Role::Controlled, 2, 1);
+    n.run(2_000);
+    let (ua2, pa2, ub2, pb2): (&[u8], &[u8], &[u8], &[u8]) = (
+        b"AAAA",
+        b"AAAAAAAAAAAAAAAAAAAAAA",
+        b"BBBB",
+        b"BBBBBBBBBBBBBBBBBBBBBB",
+    );
+    assert!(n.a.restart(ua2, pa2, ub2, pb2));
+    assert!(n.b_mut().restart(ub2, pb2, ua2, pa2));
+    n.drop = |t, _| t < 40_000;
+    n.run(40_000);
+    assert_eq!(n.a.target(1), None);
+    n.a.add_remote(&host(1, b_addr(1)));
+    n.b_mut().add_remote(&host(1, a_addr(1)));
+    n.run(45_000);
+    assert_eq!(n.a.target(1), Some(b_addr(1)));
+    assert_eq!(n.b().target(1), Some(a_addr(1)));
+}
+
+/// Once nothing answers any more, the agent does not ask to be polled at a
+/// time already past (its owner would spin).
+#[test]
+fn a_silent_peer_leaves_no_timer_in_the_past() {
+    for cut in [10, 30, 60, 100, 200, 600, 2_000] {
+        let mut a = agent(Role::Controlling, 1, (UA, PA), (UB, PB), 1);
+        a.add_remote(&host(1, b_addr(1)));
+        let mut n = Net::new(a, Peer::Lite);
+        n.run(cut);
+        n.drop = |_, _| true;
+        n.run(120_000);
+        let next = n.a.next_ms();
+        assert!(next.is_none_or(|t| t + 5 >= n.now), "cut {cut}: {next:?}");
+    }
 }

@@ -54,8 +54,9 @@ impl ErrorCode {
 /// Why a request failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaError {
-    /// The relay refused: nothing was done (unless the code is `timeout`
-    /// from a worker's confirmation; see `docs/native-api.md`).
+    /// The relay refused: nothing was done (unless the code is `timeout`,
+    /// `unavailable` or `unknown_outcome`: see
+    /// [`MediaError::outcome_unknown`] and `docs/native-api.md`).
     Refused { code: ErrorCode, message: String },
     /// The deadline passed before the reply. If the request had been
     /// written, it may have taken effect: retry with the same idempotency
@@ -79,7 +80,15 @@ impl MediaError {
     pub fn outcome_unknown(&self) -> bool {
         matches!(
             self,
-            MediaError::Timeout { sent: true } | MediaError::Disconnected { sent: true }
+            MediaError::Timeout { sent: true }
+                | MediaError::Disconnected { sent: true }
+                // The relay does not know, or could not record, it either.
+                | MediaError::Refused {
+                    code: ErrorCode::Timeout
+                        | ErrorCode::Unavailable
+                        | ErrorCode::UnknownOutcome,
+                    ..
+                }
         )
     }
 

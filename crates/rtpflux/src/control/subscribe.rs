@@ -248,6 +248,16 @@ impl Building {
     }
 }
 
+/// The protocols a subscription is offered with.
+const PROTOCOLS: [&str; 6] = [
+    "RTP/AVP",
+    "RTP/AVPF",
+    "RTP/SAVP",
+    "RTP/SAVPF",
+    "UDP/TLS/RTP/SAVP",
+    "UDP/TLS/RTP/SAVPF",
+];
+
 const DIRECTIONS: [&str; 4] = ["sendrecv", "sendonly", "recvonly", "inactive"];
 
 /// The media sections of `sdp`.
@@ -391,9 +401,6 @@ impl Control {
             self.subscription_seq += 1;
             format!("rtpflux-sub-{}-{}", unix_now(), self.subscription_seq).into_bytes()
         };
-        if let Some(old) = self.subscriptions.remove(&(call_id.clone(), tag.clone())) {
-            self.end_subscription(&old);
-        }
         let mut b = Building {
             sub: Subscription {
                 streams: Vec::new(),
@@ -434,7 +441,10 @@ impl Control {
             String::from_utf8_lossy(&tag),
             b.sub.streams.len()
         );
-        self.subscriptions.insert((call_id, tag), b.sub);
+        // One of the same tag is replaced only now that the new one is made.
+        if let Some(old) = self.subscriptions.insert((call_id, tag), b.sub) {
+            self.end_subscription(&old);
+        }
         Ok(fields)
     }
 
@@ -708,13 +718,35 @@ impl Control {
 
     /// End the subscriptions that copy from, or use, these relay calls.
     pub(super) fn end_subscriptions_of(&mut self, ids: &[CallId]) {
+        self.end_subscriptions_where(|_, _, s| {
+            s.sinks.iter().any(|c| ids.contains(&c.ports.id))
+                || s.streams.iter().any(|t| ids.contains(&t.source.0))
+        });
+    }
+
+    /// Relay calls `ids` ended on their own: the subscriptions sent on
+    /// them end, and those none of whose sources is left. One with
+    /// another source goes on with it.
+    pub(super) fn end_subscriptions_left(&mut self, ids: &[CallId]) {
+        self.end_subscriptions_where(|c, call_id, s| {
+            s.sinks.iter().any(|c| ids.contains(&c.ports.id))
+                || !s.streams.iter().any(|t| {
+                    let dialog = c.sessions.get(&(call_id.to_vec(), t.origin.0.clone()));
+                    dialog.is_some_and(|d| {
+                        d.media
+                            .iter()
+                            .flatten()
+                            .any(|st| st.ports.id == t.source.0 && !ids.contains(&st.ports.id))
+                    })
+                })
+        });
+    }
+
+    fn end_subscriptions_where(&mut self, over: impl Fn(&Self, &[u8], &Subscription) -> bool) {
         let gone: Vec<(Vec<u8>, Vec<u8>)> = self
             .subscriptions
             .iter()
-            .filter(|(_, s)| {
-                s.sinks.iter().any(|c| ids.contains(&c.ports.id))
-                    || s.streams.iter().any(|t| ids.contains(&t.source.0))
-            })
+            .filter(|(k, s)| over(self, &k.0, s))
             .map(|(k, _)| k.clone())
             .collect();
         for k in gone {
@@ -1038,23 +1070,32 @@ impl Control {
             state::unhex(&s.call_id).ok_or_else(bad)?,
             state::unhex(&s.to_tag).ok_or_else(bad)?,
         );
-        let proto = ["RTP/AVP", "RTP/AVPF", "RTP/SAVP", "RTP/SAVPF"]
+        let proto = PROTOCOLS
             .into_iter()
             .find(|p| *p == s.proto)
             .ok_or_else(bad)?;
-        // The sources first: the dialogs must be back.
+        // The sources first: the dialogs must be back. A section that ended
+        // before (disabled by a re-offer) leaves its stream silent, as it
+        // was; one without any source left is not restored.
         let mut sources = Vec::with_capacity(s.streams.len());
         for x in &s.streams {
             let dialog = (key.0.clone(), state::unhex(&x.dialog).ok_or_else(bad)?);
             let st = self
                 .sessions
                 .get(&dialog)
-                .and_then(|d| d.media.get(x.media).copied().flatten())
-                .ok_or_else(|| Error::State(StateError::CallGone))?;
+                .ok_or_else(|| Error::State(StateError::CallGone))?
+                .media
+                .get(x.media)
+                .copied()
+                .flatten();
             if x.sink >= s.sinks.len() || x.interface >= self.interfaces.len() {
                 return Err(bad());
             }
-            sources.push(((st.ports.id, st.leg(Party::of_b(x.logical_b))), dialog.1));
+            let source = st.map(|st| (st.ports.id, st.leg(Party::of_b(x.logical_b))));
+            sources.push((source, dialog.1));
+        }
+        if sources.iter().all(|(s, _)| s.is_none()) {
+            return Err(Error::State(StateError::CallGone));
         }
         let mut sinks: Vec<SinkCall> = Vec::with_capacity(s.sinks.len());
         let restored = (|| -> Result<(), Error> {
@@ -1091,7 +1132,7 @@ impl Control {
             let c = &sub.sinks[x.sink];
             sub.streams.push(SubStream {
                 origin: (dialog, x.media, Party::of_b(x.logical_b)),
-                source,
+                source: source.unwrap_or((CallId::NONE, CallLeg::A)),
                 sink_index: x.sink,
                 sink: (c.ports.id, CallLeg::of_b(x.half_b)),
                 interface: InterfaceId::new(x.interface),
@@ -1102,7 +1143,7 @@ impl Control {
             });
         }
         if sub.answered && !sub.inactive {
-            for x in &sub.streams {
+            for x in sub.streams.iter().filter(|x| x.source.0 != CallId::NONE) {
                 if let Err(e) = self.relay.tap(x.source, x.sink, true) {
                     self.end_subscription(&sub);
                     return Err(Error::Relay(e));

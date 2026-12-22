@@ -102,6 +102,7 @@ fn codec_of(pt: Pt, dynamic: &[(Pt, Codec)]) -> Option<Codec> {
 impl Mixer {
     /// The audio of `frames` (read from `file`): packets to `left_port`
     /// are the caller's, packets to any other port the callee's.
+    #[allow(clippy::too_many_lines)] // One pass: packets, streams, places.
     pub(super) fn new(
         file: File,
         frames: Vec<Frame>,
@@ -113,7 +114,8 @@ impl Mixer {
         // (side, ssrc) -> stream; per stream: (frame, seq, timestamp).
         let mut index: HashMap<(usize, Ssrc), usize> = HashMap::new();
         let mut packets: Vec<Vec<(usize, u16, u32)>> = Vec::new();
-        let mut kinds: Vec<(usize, Codec)> = Vec::new();
+        // Its side, and the codec of each of its packets.
+        let mut kinds: Vec<(usize, Vec<Codec>)> = Vec::new();
         for (i, f) in frames.iter().enumerate() {
             let h = f.head;
             let rtcp = (192..=223).contains(&h[1]);
@@ -127,9 +129,10 @@ impl Mixer {
             let ssrc = Ssrc::from_be_bytes([h[8], h[9], h[10], h[11]]);
             let s = *index.entry((side, ssrc)).or_insert_with(|| {
                 packets.push(Vec::new());
-                kinds.push((side, codec));
+                kinds.push((side, Vec::new()));
                 packets.len() - 1
             });
+            kinds[s].1.push(codec);
             packets[s].push((
                 i,
                 u16::from_be_bytes([h[2], h[3]]),
@@ -146,10 +149,22 @@ impl Mixer {
         let mut events = Vec::new();
         let mut streams = Vec::new();
         for (s, list) in packets.iter().enumerate() {
-            let (side, codec) = kinds[s];
-            let clock = u64::from(codec.clock());
+            let (side, codecs) = &kinds[s];
+            let side = *side;
             stats[side].streams += 1;
-            for segment in segments(list, &frames, clock) {
+            // A party may change its codec midway (a re-INVITE, or just
+            // so): each stretch has its own decoder and clock.
+            let mut from = 0;
+            let stretches = codecs.chunk_by(|a, b| a == b).map(|c| {
+                let part = &list[from..from + c.len()];
+                from += c.len();
+                (c[0], part)
+            });
+            let parts = stretches.flat_map(|(codec, part)| {
+                segments(part, &frames, u64::from(codec.clock())).map(move |s| (codec, s))
+            });
+            for (codec, segment) in parts {
+                let clock = u64::from(codec.clock());
                 // Extend sequence numbers and timestamps across their wraps,
                 // in arrival order.
                 let mut ext: Vec<(i64, i64, usize)> = Vec::with_capacity(segment.len());
@@ -562,6 +577,27 @@ mod tests {
             SideStats::default(),
             "nothing audio from the callee"
         );
+    }
+
+    /// A party that changes its codec midway under the same SSRC: each
+    /// packet is decoded as what it is.
+    #[test]
+    fn a_codec_change_midway_is_followed() {
+        // 0x80 is loud in μ-law, 0x2A in A-law; as the other law neither
+        // is at the same level.
+        let packets: Vec<_> = (0..10u16)
+            .map(|k| {
+                let (pt, code) = if k < 5 { (0, 0x80) } else { (8, 0x2A) };
+                let t = u32::from(k) * 160;
+                (u64::from(k) * 20, 30000, rtp(pt, k, t, 1, code))
+            })
+            .collect();
+        let mut m = mixer("switch", &packets, Channels::Mono);
+        let out = all(&mut m);
+        assert_eq!(out.len(), 10 * 160);
+        assert_eq!(out[400], rtpflux_core::g711::ulaw_to_linear(0x80));
+        assert_eq!(out[1200], rtpflux_core::g711::alaw_to_linear(0x2A));
+        assert_eq!((m.stats[0].packets, m.stats[0].streams), (10, 1));
     }
 
     #[test]

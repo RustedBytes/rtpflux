@@ -281,6 +281,20 @@ fn flush_generations() {
     assert_eq!(mark["data"]["boundary"], "rtp_sent");
     assert!(mark["data"]["played_ms"].as_u64().unwrap() >= played_ms + 100);
 
+    // An answer that ends in half a frame: played, and its mark answered.
+    let mut half = Vec::new();
+    half.extend_from_slice(b"RFPC\x02\x02\x00\x01");
+    half.extend_from_slice(&0u32.to_le_bytes());
+    half.extend_from_slice(&5u32.to_le_bytes());
+    half.extend_from_slice(&0u64.to_le_bytes());
+    half.extend_from_slice(&8000u32.to_le_bytes());
+    half.extend_from_slice(&[1, 1]);
+    half.extend_from_slice(&80u16.to_le_bytes());
+    half.extend_from_slice(&[0x10; 160]);
+    bot.write_all(&half).unwrap();
+    send(&mut bot, 2, 3, 30, 1);
+    assert_eq!(ev.mark(30)["data"]["flushed"], false);
+
     // A flush from the service, at the same time as a mark: the mark is
     // answered flushed, the flush acknowledged (generation 2).
     for k in 5..30 {

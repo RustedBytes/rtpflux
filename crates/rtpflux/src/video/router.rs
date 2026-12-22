@@ -27,7 +27,7 @@ use crate::relay::media_events::{MediaEventKind, MediaEvents, Subject};
 use crate::relay::{VideoIn, VideoOut};
 use rtpflux_core::rtp::{self, Pt, Ssrc};
 use rtpflux_core::video::{self as v, Feedback, Rewriter, Vp8Start};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
@@ -309,6 +309,9 @@ pub fn start(id: u32, events: MediaEvents) -> std::io::Result<RouterHandle> {
     })
 }
 
+/// Slots given up whose numbering is kept, at most (the latest).
+const RETIRED_MAX: usize = 1024;
+
 struct Router {
     id: u32,
     events: MediaEvents,
@@ -316,6 +319,9 @@ struct Router {
     ssrc: Ssrc,
     tracks: HashMap<u32, Track>,
     subs: HashMap<u32, Sub>,
+    /// The numbering of slots given up, by SSRC: one taken again goes on
+    /// from there (under SRTP, a number used before is refused).
+    retired: VecDeque<(Ssrc, Rewriter, u16)>,
     /// Outputs with packets queued since the last wake: (track or
     /// subscription, which).
     woken: Vec<(bool, u32)>,
@@ -334,6 +340,7 @@ impl Router {
             ssrc: Ssrc::new(0x5f00_0000 | (id & 0x00ff_ffff)),
             tracks: HashMap::new(),
             subs: HashMap::new(),
+            retired: VecDeque::new(),
             woken: Vec::new(),
             buf: Box::new([0; 1600]),
             payload: Box::new([0; 1600]),
@@ -415,35 +422,45 @@ impl Router {
                     t.paused = paused;
                     t.stats.paused = paused;
                 }
-                if !paused {
-                    // Subscribers start again on a keyframe.
-                    let showing: Vec<u32> = self
-                        .subs
-                        .iter()
-                        .filter(|(_, s)| s.track == Some(track))
-                        .map(|(k, _)| *k)
-                        .collect();
-                    for s in showing {
-                        self.restart(s);
-                    }
+                // Subscribers start again on a keyframe; paused, they wait
+                // for none.
+                let showing: Vec<u32> = self
+                    .subs
+                    .iter()
+                    .filter(|(_, s)| s.track == Some(track))
+                    .map(|(k, _)| *k)
+                    .collect();
+                for s in showing {
+                    self.restart(s);
                 }
             }
             Ask::Subscribe(s) => self.subscribe(*s),
             Ask::Set { sub, track, paused } => {
-                if let Some(s) = self.subs.get_mut(&sub) {
-                    if let Some(t) = track {
-                        s.track = t;
-                        s.stats.track_id = t;
-                    }
-                    if let Some(p) = paused {
-                        s.paused = p;
-                    }
+                let Some(s) = self.subs.get_mut(&sub) else {
+                    return;
+                };
+                let before = (s.track, s.paused);
+                if let Some(t) = track {
+                    s.track = t;
+                    s.stats.track_id = t;
+                }
+                if let Some(p) = paused {
+                    s.paused = p;
+                }
+                // Nothing changed: the picture goes on.
+                if before == (s.track, s.paused) {
+                    return;
                 }
                 self.rewatch();
                 self.restart(sub);
             }
             Ask::Unsubscribe(sub) => {
-                self.subs.remove(&sub);
+                if let Some(s) = self.subs.remove(&sub) {
+                    if self.retired.len() >= RETIRED_MAX {
+                        self.retired.pop_front();
+                    }
+                    self.retired.push_back((s.ssrc, s.rewriter, s.rtx_seq));
+                }
                 self.rewatch();
             }
             Ask::Query(reply) => {
@@ -518,19 +535,27 @@ impl Router {
             return;
         }
         let seed = u64::from(s.ssrc.get()) << 16;
+        let before = self.retired.iter().position(|(ssrc, ..)| *ssrc == s.ssrc);
+        let (rewriter, rtx_seq) = before.and_then(|i| self.retired.remove(i)).map_or_else(
+            || {
+                let first = u16::try_from((seed >> 16) & 0x7fff).unwrap_or(1);
+                (
+                    Rewriter::new(first, s.ssrc.get().rotate_left(7)),
+                    u16::try_from(seed & 0x7fff).unwrap_or(0),
+                )
+            },
+            |(_, rewriter, rtx_seq)| (rewriter, rtx_seq),
+        );
         let sub = Sub {
             out: s.out,
             pt: s.pt,
             rtx: s.rtx,
             ssrc: s.ssrc,
             rtx_ssrc: s.rtx_ssrc,
-            rtx_seq: u16::try_from(seed & 0x7fff).unwrap_or(0),
+            rtx_seq,
             track: s.track,
             paused: s.paused,
-            rewriter: Rewriter::new(
-                u16::try_from((seed >> 16) & 0x7fff).unwrap_or(1),
-                s.ssrc.get().rotate_left(7),
-            ),
+            rewriter,
             waiting_since: None,
             asked: None,
             reported: false,
@@ -554,9 +579,12 @@ impl Router {
         };
         s.rewriter.switch();
         s.reported = false;
-        s.waiting_since = (s.track.is_some() && !s.paused).then_some(now);
+        let shown = s
+            .track
+            .filter(|t| !s.paused && self.tracks.get(t).is_none_or(|t| !t.paused));
+        s.waiting_since = shown.map(|_| now);
         s.asked = s.waiting_since;
-        if let Some(t) = s.track.filter(|_| !s.paused) {
+        if let Some(t) = shown {
             self.keyframe(t, now);
         }
     }
@@ -564,7 +592,8 @@ impl Router {
     /// Ask track `track`'s publisher for a keyframe (at most once per
     /// [`PLI_GAP`]).
     fn keyframe(&mut self, track: u32, now: Instant) {
-        let Some(t) = self.tracks.get_mut(&track) else {
+        // (Of a paused track nothing is sent on.)
+        let Some(t) = self.tracks.get_mut(&track).filter(|t| !t.paused) else {
             return;
         };
         let (Some(source), false) = (t.source, t.last_pli.is_some_and(|l| now - l < PLI_GAP))
@@ -832,5 +861,80 @@ impl Router {
                 o.wake();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A VP8 packet of the publisher (a keyframe's start, or not).
+    fn vp8(seq: u16, key: bool) -> Vec<u8> {
+        let mut p = vec![0x80, 96];
+        p.extend_from_slice(&seq.to_be_bytes());
+        p.extend_from_slice(&(u32::from(seq) * 3000).to_be_bytes());
+        p.extend_from_slice(&7u32.to_be_bytes());
+        p.extend_from_slice(&[0x10, u8::from(!key), 0, 0, 0x9d, 0x01, 0x2a, 0, 0, 0, 0]);
+        p
+    }
+
+    fn slot(sub: u32, out: VideoOut) -> Ask {
+        Ask::Subscribe(Box::new(Subscribing {
+            sub,
+            out,
+            pt: Pt::new(97).unwrap(),
+            rtx: None,
+            ssrc: Ssrc::new(0x1234_5678),
+            rtx_ssrc: Ssrc::new(0x1234_5679),
+            track: Some(1),
+            paused: false,
+        }))
+    }
+
+    /// A slot given up and taken again under its SSRC goes on in its
+    /// numbering; a request that changes nothing changes nothing; a paused
+    /// track's publisher is asked for no keyframes.
+    #[test]
+    fn a_slot_keeps_its_numbering_and_its_picture() {
+        let mut r = Router::new(1, crate::relay::media_events::channel().unwrap().0);
+        let (publisher, plis) = VideoOut::test(0);
+        let pt = Pt::new(96).unwrap();
+        r.ask(Ask::Publish {
+            track: 1,
+            out: publisher,
+            pt,
+        });
+        let seqs = |packets: Vec<Vec<u8>>| -> Vec<u16> {
+            packets
+                .iter()
+                .map(|p| u16::from_be_bytes([p[2], p[3]]))
+                .collect()
+        };
+        let (out, rx) = VideoOut::test(2);
+        r.ask(slot(5, out));
+        for k in 0..3 {
+            r.media(1, &vp8(100 + k, k == 0));
+        }
+        let first = seqs(rx());
+        assert_eq!(first.len(), 3);
+        // The same track, not paused: as it is.
+        r.ask(Ask::Set {
+            sub: 5,
+            track: Some(Some(1)),
+            paused: Some(false),
+        });
+        r.media(1, &vp8(103, false));
+        assert_eq!(seqs(rx()), [first[2].wrapping_add(1)]);
+        r.ask(Ask::Unsubscribe(5));
+        let (out, rx) = VideoOut::test(2);
+        r.ask(slot(6, out));
+        r.media(1, &vp8(104, true));
+        assert_eq!(seqs(rx()), [first[2].wrapping_add(2)], "no number again");
+        // Paused by the moderator.
+        r.ask(Ask::TrackPaused(1, true));
+        let _ = plis();
+        r.timers(Instant::now() + KEYFRAME_TIMEOUT * 2);
+        assert_eq!(plis().len(), 0);
+        assert!(!r.subs[&6].reported);
     }
 }

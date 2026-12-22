@@ -275,6 +275,9 @@ impl CallId {
         self.0
     }
 
+    /// The id no call has.
+    pub(crate) const NONE: CallId = CallId(u64::MAX);
+
     /// An id for unit tests (the relay gives the others).
     #[cfg(test)]
     pub(crate) const fn of(n: u64) -> CallId {
