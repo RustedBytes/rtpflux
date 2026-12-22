@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "rtpflux-xdp-common"
-version = "0.5.3"
+version = "0.5.4"
 
 [[package]]
 name = "rtpflux-xdp-ebpf"
