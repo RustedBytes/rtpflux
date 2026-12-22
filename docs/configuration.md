@@ -438,6 +438,7 @@ region = "eu-west-1"
 prefix = "rtpflux/"
 path_style = false
 keep_local = false
+workers = 4           # recordings uploaded at once, 1 to 64
 
 [recording.s3.webhook]  # optional: notify after each upload
 url = "https://hooks.example.com/recordings"
@@ -447,6 +448,13 @@ attempts = 5
 backoff_ms = 1000           # doubled per retry, jittered
 backoff_max_ms = 30000
 queue = 1000
+
+[recording.s3.resolver]  # optional: ask where each recording goes
+url = "https://hooks.example.com/recording-storage"
+timeout_ms = 5000           # each attempt, DNS to the end of the answer
+attempts = 5
+backoff_ms = 1000           # doubled per retry, up to 30 s
+on_failure = "default"      # or "keep": leave the files in `dir`
 ```
 
 `dir` is where `start recording` writes. It is created at start; without
@@ -481,6 +489,8 @@ the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`). See
 [Storing recordings in S3](call-features.md#storing-recordings-in-s3).
 `[recording.s3.webhook]` posts a notification after each upload; see
 [Upload notifications](call-features.md#upload-notifications-webhook).
+`[recording.s3.resolver]` chooses the bucket of each recording; see
+[A storage per recording](call-features.md#a-storage-per-recording-resolver).
 
 ## `[ice]`: ICE towards endpoints that use it
 

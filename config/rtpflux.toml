@@ -227,6 +227,19 @@ prefix = ""
 path_style = false
 # Keep the local files after uploading them.
 keep_local = false
+# Recordings uploaded at once (1-64): a slow server holds up no others.
+workers = 4
+
+# Ask url where each recording goes before uploading it: the answer names a
+# bucket and gives each file its key and a presigned PUT URL (other
+# regions, other services), or nothing for the bucket above. Signed like the
+# webhook. See docs/call-features.md.
+# [recording.s3.resolver]
+# url = "https://hooks.example.com/recording-storage"
+# timeout_ms = 5000          # each attempt (100-60000)
+# attempts = 5               # 1-20
+# backoff_ms = 1000          # before the first retry, doubled after
+# on_failure = "default"     # the bucket above, or "keep": the local files
 
 # After each recording is uploaded, POST a JSON description of it (call,
 # tags, metadata, object keys, URLs, sizes) to url. Retried with backoff on

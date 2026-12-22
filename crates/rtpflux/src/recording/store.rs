@@ -8,6 +8,9 @@
 //! stays in the local directory, and the failure is logged. Credentials come
 //! from the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
 //! optionally `AWS_SESSION_TOKEN`), never from the configuration file.
+//!
+//! With `[recording.s3.resolver]`, each recording's storage is asked for
+//! first, and its files go where the answer says (see [`super::resolver`]).
 
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -24,7 +27,7 @@ pub enum Storage {
 }
 
 /// `[recording.s3]`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct S3Config {
     pub bucket: String,
@@ -40,8 +43,29 @@ pub struct S3Config {
     pub path_style: bool,
     /// Keep the local files after uploading them.
     pub keep_local: bool,
+    /// Recordings uploaded at once (1 to 64), so that one slow or
+    /// unreachable storage does not hold up the others.
+    pub workers: usize,
     /// `[recording.s3.webhook]`: notify after each recording's upload.
     pub webhook: Option<super::webhook::WebhookConfig>,
+    /// `[recording.s3.resolver]`: ask where each recording goes.
+    pub resolver: Option<super::resolver::ResolverConfig>,
+}
+
+impl Default for S3Config {
+    fn default() -> Self {
+        S3Config {
+            bucket: String::new(),
+            region: String::new(),
+            endpoint: None,
+            prefix: String::new(),
+            path_style: false,
+            keep_local: false,
+            workers: 4,
+            webhook: None,
+            resolver: None,
+        }
+    }
 }
 
 impl S3Config {
@@ -74,6 +98,12 @@ impl S3Config {
         if let Some(w) = &self.webhook {
             p.extend(w.problems().into_iter().map(S3Problem::Webhook));
         }
+        if let Some(r) = &self.resolver {
+            p.extend(r.problems().into_iter().map(S3Problem::Resolver));
+        }
+        if !(1..=64).contains(&self.workers) {
+            p.push(S3Problem::Workers);
+        }
         p
     }
 }
@@ -91,6 +121,10 @@ pub enum S3Problem {
     Endpoint(String),
     /// A `[recording.s3.webhook]` setting (the message names it).
     Webhook(String),
+    /// A `[recording.s3.resolver]` setting (the message names it).
+    Resolver(String),
+    /// `workers` out of range.
+    Workers,
 }
 
 impl std::fmt::Display for S3Problem {
@@ -104,7 +138,8 @@ impl std::fmt::Display for S3Problem {
             S3Problem::Endpoint(e) => {
                 write!(f, "s3.endpoint {e}: an http:// or https:// URL is needed")
             }
-            S3Problem::Webhook(why) => write!(f, "s3.{why}"),
+            S3Problem::Webhook(why) | S3Problem::Resolver(why) => write!(f, "s3.{why}"),
+            S3Problem::Workers => f.write_str("s3.workers: 1 to 64"),
         }
     }
 }
@@ -262,6 +297,9 @@ impl Store {
                         .map_err(StoreError::Webhook)?;
                     store = store.with_notifier(n);
                 }
+                if let Some(r) = &config.resolver {
+                    store = store.with_resolver(super::resolver::Resolver::new(r));
+                }
                 Ok(Store::S3(Box::new(match dir {
                     Some(d) => store.with_root(d),
                     None => store,
@@ -279,6 +317,16 @@ impl Store {
     #[must_use]
     pub fn uploads(&self) -> bool {
         !matches!(self, Store::Local)
+    }
+
+    /// Recordings [`Store::keep`] may be called for at once.
+    #[must_use]
+    pub fn workers(&self) -> usize {
+        match self {
+            Store::Local => 1,
+            #[cfg(feature = "s3")]
+            Store::S3(s) => s.workers(),
+        }
     }
 
     /// Keep the finished recording's `files` (of the recording `meta`
@@ -304,6 +352,7 @@ pub mod s3 {
     //! Uploading to S3.
 
     use super::super::activity::{self, Activity};
+    use super::super::resolver::{Answer, File, OnFailure, Resolver};
     use super::super::webhook::{Event, Notifier, UploadedFile};
     use super::{PathBuf, S3Config, StoreError, content_type};
     use rusty_s3::{Bucket, Credentials, S3Action as _, UrlStyle};
@@ -326,6 +375,9 @@ pub mod s3 {
         root: Option<std::path::PathBuf>,
         /// `[recording.s3.webhook]`'s delivery.
         notifier: Option<Notifier>,
+        /// `[recording.s3.resolver]`.
+        resolver: Option<Resolver>,
+        workers: usize,
         /// Where uploads are counted and listed.
         activity: Arc<Activity>,
     }
@@ -354,6 +406,7 @@ pub mod s3 {
             .map_err(StoreError::Bucket)?;
             let agent = ureq::Agent::config_builder()
                 .timeout_global(Some(Duration::from_secs(300)))
+                .timeout_connect(Some(Duration::from_secs(10)))
                 .build()
                 .into();
             Ok(S3Store {
@@ -365,6 +418,8 @@ pub mod s3 {
                 backoff: Duration::from_secs(1),
                 root: None,
                 notifier: None,
+                resolver: None,
+                workers: config.workers.max(1),
                 activity: Arc::default(),
             })
         }
@@ -390,10 +445,13 @@ pub mod s3 {
             format!("{}/{}", self.bucket.name(), self.prefix)
         }
 
+        #[must_use]
+        pub(super) fn workers(&self) -> usize {
+            self.workers
+        }
+
         /// Upload `path` as `prefix` + its path under the recording
-        /// directory (its file name when outside it); returns the key. The
-        /// file is streamed (with its length), not read into memory: an
-        /// hour of 48 kHz WAV is some 690 MB.
+        /// directory (its file name when outside it); returns the key.
         ///
         /// # Errors
         ///
@@ -401,26 +459,36 @@ pub mod s3 {
         pub fn upload(&self, path: &std::path::Path) -> Result<String, StoreError> {
             let key = super::object_key(&self.prefix, self.root.as_deref(), path)
                 .ok_or(StoreError::NoFileName)?;
+            // Signed per attempt: a presigned URL is valid for a while.
+            self.put(path, || {
+                self.bucket
+                    .put_object(Some(&self.credentials), &key)
+                    .sign(Duration::from_mins(15))
+                    .to_string()
+            })?;
+            Ok(key)
+        }
+
+        /// `PUT` the file at `path` to `url()` (asked for on each attempt).
+        /// The file is streamed (with its length), not read into memory: an
+        /// hour of 48 kHz WAV is some 690 MB.
+        fn put(&self, path: &std::path::Path, url: impl Fn() -> String) -> Result<(), StoreError> {
             let mut delay = self.backoff;
             let mut attempt = 1;
             loop {
-                // Signed per attempt: a presigned URL is valid for a while.
-                let url = self
-                    .bucket
-                    .put_object(Some(&self.credentials), &key)
-                    .sign(Duration::from_mins(15));
                 let file = std::fs::File::open(path).map_err(StoreError::Open)?;
                 match self
                     .agent
-                    .put(url.as_str())
+                    .put(url())
                     .header("Content-Type", content_type(path))
                     .send(file)
                 {
-                    Ok(_) => return Ok(key),
+                    Ok(_) => return Ok(()),
                     Err(e) if attempt == ATTEMPTS => return Err(StoreError::Upload(Box::new(e))),
                     Err(e) => log::debug!(
-                        "recording: uploading {} (attempt {attempt}): {e}; retrying",
-                        path.display()
+                        "recording: uploading {} (attempt {attempt}): {}; retrying",
+                        path.display(),
+                        activity::clean_error(&e.to_string())
                     ),
                 }
                 std::thread::sleep(delay);
@@ -443,33 +511,160 @@ pub mod s3 {
             self
         }
 
-        /// Upload each of `files`; remove the uploaded ones unless they are
-        /// kept; then queue the webhook's notification of what was uploaded
-        /// (if anything was, and a webhook is set). Returns the files left
-        /// on the local disk.
+        /// Ask `resolver` where each recording goes.
+        #[must_use]
+        pub fn with_resolver(mut self, resolver: Resolver) -> Self {
+            self.resolver = Some(resolver);
+            self
+        }
+
+        /// The `files` as the resolver is asked about them.
+        fn described(&self, files: &[PathBuf]) -> Vec<File> {
+            files
+                .iter()
+                .map(|f| File {
+                    name: super::object_key("", self.root.as_deref(), f).unwrap_or_default(),
+                    content_type: content_type(f),
+                    size: size(f),
+                })
+                .collect()
+        }
+
+        /// Upload all of `files` where `answer` says. Unlike uploading to
+        /// the configured bucket it is all or nothing, so that a recording
+        /// is never spread over two storages.
+        fn send_to(
+            &self,
+            answer: &Answer,
+            files: &[PathBuf],
+            described: &[File],
+        ) -> Result<Vec<UploadedFile>, String> {
+            let mut sent = Vec::new();
+            for (path, file) in files.iter().zip(described) {
+                let target = answer
+                    .files
+                    .get(&file.name)
+                    .ok_or_else(|| format!("no target for {}", file.name))?;
+                self.put(path, || target.url.clone())
+                    .map_err(|e| format!("{}: {e}", file.name))?;
+                sent.push(UploadedFile {
+                    // Without the query: it holds the signature.
+                    url: activity::clean_error(&target.url),
+                    key: target.key.clone(),
+                    content_type: file.content_type,
+                    size: file.size,
+                });
+            }
+            Ok(sent)
+        }
+
+        /// Remove the uploaded `file` unless it is kept; whether it is
+        /// still on the local disk.
+        fn stays(&self, file: &std::path::Path) -> bool {
+            if self.keep_local {
+                return true;
+            }
+            match std::fs::remove_file(file) {
+                Ok(()) => false,
+                Err(e) => {
+                    log::warn!("recording: removing {}: {e}", file.display());
+                    true
+                }
+            }
+        }
+
+        /// Store `files` where the resolver says: the files left on the
+        /// local disk, or none when they are to go to the configured bucket
+        /// (the resolver said so, or it or its storage failed and
+        /// `on_failure` is `default`).
+        fn keep_resolved(
+            &self,
+            resolver: &Resolver,
+            files: &[PathBuf],
+            meta: &crate::recording::convert::Meta,
+        ) -> Option<Vec<PathBuf>> {
+            if files.is_empty() {
+                return None;
+            }
+            let described = self.described(files);
+            let (bucket, why) = match resolver.ask(meta, &described) {
+                Ok(None) => return None,
+                Ok(Some(answer)) => match self.send_to(&answer, files, &described) {
+                    Ok(sent) => {
+                        log::info!(
+                            "recording: {} file(s) of {} uploaded to {} ({})",
+                            sent.len(),
+                            meta.call_id,
+                            answer.bucket,
+                            answer.storage.as_deref().unwrap_or("resolved")
+                        );
+                        let listed: Vec<_> = files
+                            .iter()
+                            .zip(&sent)
+                            .map(|(f, s)| listed(f, Some(s.key.clone()), s.size, None))
+                            .collect();
+                        self.activity.upload(
+                            &meta.call_id,
+                            &meta.from_tag,
+                            &answer.bucket,
+                            &listed,
+                        );
+                        if let Some(n) = &self.notifier {
+                            let mut event = Event::uploaded(meta, &answer.bucket, sent, Vec::new());
+                            event.storage = answer.storage;
+                            n.notify(event);
+                        }
+                        return Some(files.iter().filter(|f| self.stays(f)).cloned().collect());
+                    }
+                    Err(why) => (answer.bucket, why),
+                },
+                Err(why) => (String::new(), format!("asking for its storage: {why}")),
+            };
+            let why = activity::clean_error(&why);
+            if resolver.on_failure() == OnFailure::Default {
+                log::warn!(
+                    "recording: {} not stored in {bucket:?}: {why}; to the default bucket",
+                    meta.call_id
+                );
+                return None;
+            }
+            log::warn!(
+                "recording: {} not stored in {bucket:?}: {why}; kept locally",
+                meta.call_id
+            );
+            let failed: Vec<_> = files
+                .iter()
+                .map(|f| listed(f, None, size(f), Some(why.clone())))
+                .collect();
+            self.activity
+                .upload(&meta.call_id, &meta.from_tag, &bucket, &failed);
+            Some(files.to_vec())
+        }
+
+        /// Upload each of `files` (where the resolver says, if one is set);
+        /// remove the uploaded ones unless they are kept; then queue the
+        /// webhook's notification of what was uploaded (if anything was,
+        /// and a webhook is set). Returns the files left on the local disk.
         #[must_use]
         pub fn keep(
             &self,
             files: &[PathBuf],
             meta: &crate::recording::convert::Meta,
         ) -> Vec<PathBuf> {
+            if let Some(r) = &self.resolver
+                && let Some(left) = self.keep_resolved(r, files, meta)
+            {
+                return left;
+            }
             let mut left = Vec::new();
             let (mut uploaded, mut not_uploaded) = (Vec::new(), Vec::new());
-            let mut listed = Vec::new();
+            let mut list = Vec::new();
             for f in files {
                 // Before the upload: the local copy may be removed after.
-                let size = std::fs::metadata(f).map_or(0, |m| m.len());
-                let name = f
-                    .file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                let size = size(f);
                 match self.upload(f) {
                     Ok(key) => {
-                        listed.push(activity::UploadedFile {
-                            name,
-                            key: Some(key.clone()),
-                            size,
-                            error: None,
-                        });
+                        list.push(listed(f, Some(key.clone()), size, None));
                         uploaded.push(UploadedFile {
                             url: self.bucket.object_url(&key).to_string(),
                             key: key.clone(),
@@ -481,29 +676,22 @@ pub mod s3 {
                             f.display(),
                             self.bucket.name()
                         );
-                        if self.keep_local {
-                            left.push(f.clone());
-                        } else if let Err(e) = std::fs::remove_file(f) {
-                            log::warn!("recording: removing {}: {e}", f.display());
+                        if self.stays(f) {
                             left.push(f.clone());
                         }
                     }
                     Err(e) => {
                         log::warn!("recording: uploading {}: {e}; kept locally", f.display());
-                        not_uploaded.push(name.clone());
-                        listed.push(activity::UploadedFile {
-                            name,
-                            key: None,
-                            size,
-                            error: Some(e.to_string()),
-                        });
+                        let entry = listed(f, None, size, Some(e.to_string()));
+                        not_uploaded.push(entry.name.clone());
+                        list.push(entry);
                         left.push(f.clone());
                     }
                 }
             }
-            if !listed.is_empty() {
+            if !list.is_empty() {
                 self.activity
-                    .upload(&meta.call_id, &meta.from_tag, self.bucket.name(), &listed);
+                    .upload(&meta.call_id, &meta.from_tag, self.bucket.name(), &list);
             }
             if let Some(n) = &self.notifier
                 && !uploaded.is_empty()
@@ -516,6 +704,27 @@ pub mod s3 {
                 ));
             }
             left
+        }
+    }
+
+    fn size(path: &std::path::Path) -> u64 {
+        std::fs::metadata(path).map_or(0, |m| m.len())
+    }
+
+    /// `path`'s entry in the list of recent uploads.
+    fn listed(
+        path: &std::path::Path,
+        key: Option<String>,
+        size: u64,
+        error: Option<String>,
+    ) -> activity::UploadedFile {
+        activity::UploadedFile {
+            name: path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            key,
+            size,
+            error,
         }
     }
 }
@@ -663,8 +872,8 @@ mod tests {
             endpoint: Some(endpoint),
             prefix: "calls/".to_owned(),
             path_style: true,
-            keep_local: false,
             webhook: None,
+            ..S3Config::default()
         };
         let store = s3::S3Store::new(&config, rusty_s3::Credentials::new("AKIDEXAMPLE", "secret"))
             .unwrap()
@@ -740,8 +949,8 @@ mod tests {
             endpoint: Some(endpoint.clone()),
             prefix: "calls/".to_owned(),
             path_style: true,
-            keep_local: false,
             webhook: Some(webhook.clone()),
+            ..S3Config::default()
         };
         assert_eq!(config.problems().len(), 0, "{:?}", config.problems());
         let activity = std::sync::Arc::new(crate::recording::activity::Activity::default());
@@ -829,6 +1038,227 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Answers each request on a listener of its own with `answers` in turn
+    /// (status, body); returns its URL and the requests seen.
+    #[cfg(feature = "s3")]
+    fn answering(
+        answers: Vec<(u16, String)>,
+    ) -> (
+        String,
+        std::sync::mpsc::Receiver<(String, serde_json::Value)>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            for (status, answer) in answers {
+                let (mut conn, _) = listener.accept().unwrap();
+                let mut r = BufReader::new(conn.try_clone().unwrap());
+                let (mut headers, mut len) = (String::new(), 0usize);
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    if h == "\r\n" {
+                        break;
+                    }
+                    let h = h.to_ascii_lowercase();
+                    if let Some(v) = h.strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                    headers.push_str(&h);
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                write!(
+                    conn,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                    answer.len()
+                )
+                .unwrap();
+                tx.send((headers, serde_json::from_slice(&body).unwrap()))
+                    .unwrap();
+            }
+        });
+        (format!("http://{addr}/storage"), rx, t)
+    }
+
+    /// A recording in a directory of its own, `acme/c-1.wav` and `.json`.
+    #[cfg(feature = "s3")]
+    fn recorded(test: &str) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("rtpflux-{test}-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("acme")).unwrap();
+        let files = vec![dir.join("acme/c-1.wav"), dir.join("acme/c-1.json")];
+        std::fs::write(&files[0], b"RIFF....").unwrap();
+        std::fs::write(&files[1], b"{}").unwrap();
+        (dir, files)
+    }
+
+    /// A store with `default` as its bucket's endpoint that asks `resolver`.
+    #[cfg(feature = "s3")]
+    fn resolving(
+        default: &str,
+        dir: &Path,
+        resolver: &crate::recording::resolver::ResolverConfig,
+    ) -> s3::S3Store {
+        let config = S3Config {
+            bucket: "rec".to_owned(),
+            region: "eu-west-1".to_owned(),
+            endpoint: Some(default.to_owned()),
+            path_style: true,
+            ..S3Config::default()
+        };
+        s3::S3Store::new(&config, rusty_s3::Credentials::new("k", "s"))
+            .unwrap()
+            .with_backoff(std::time::Duration::from_millis(1))
+            .with_root(dir)
+            .with_resolver(crate::recording::resolver::Resolver::with_secret(
+                resolver,
+                Some(b"key".to_vec()),
+            ))
+    }
+
+    #[cfg(feature = "s3")]
+    fn two_targets(endpoint: &str) -> String {
+        serde_json::json!({
+            "storage": "eu-1", "bucket": "acme-eu", "files": {
+                "acme/c-1.wav": { "key": "7/c-1.wav", "url": format!("{endpoint}/acme-eu/7/c-1.wav?X-Amz-Signature=w") },
+                "acme/c-1.json": { "key": "7/c-1.json", "url": format!("{endpoint}/acme-eu/7/c-1.json?X-Amz-Signature=j") },
+            }
+        })
+        .to_string()
+    }
+
+    /// The resolver is asked (signed, retried after a 503), the files are
+    /// `PUT` to the URLs it gives, and the webhook names that bucket.
+    #[cfg(feature = "s3")]
+    #[test]
+    fn a_recording_goes_where_the_resolver_says() {
+        let (dir, files) = recorded("resolved");
+        let (other, puts, other_server) = fake_s3(vec![200, 200]);
+        let (hook, posts, hook_server) = fake_s3(vec![200]);
+        let (url, asked, resolver_server) =
+            answering(vec![(503, String::new()), (200, two_targets(&other))]);
+        let activity = std::sync::Arc::new(crate::recording::activity::Activity::default());
+        let notifier = crate::recording::webhook::Notifier::start_with_secret(
+            &crate::recording::webhook::WebhookConfig {
+                url: hook,
+                ..Default::default()
+            },
+            None,
+            std::sync::Arc::clone(&activity),
+        )
+        .unwrap();
+        let resolver = crate::recording::resolver::ResolverConfig {
+            url,
+            backoff_ms: 10,
+            ..Default::default()
+        };
+        // The default bucket is unreachable: nothing may go there.
+        let store = resolving("http://127.0.0.1:9", &dir, &resolver)
+            .with_activity(std::sync::Arc::clone(&activity))
+            .with_notifier(notifier);
+        assert_eq!(store.keep(&files, &meta()), Vec::<PathBuf>::new());
+        drop(store);
+        for t in [other_server, hook_server, resolver_server] {
+            t.join().unwrap();
+        }
+        assert!(files.iter().all(|f| !f.exists()), "uploaded, so removed");
+        let (headers, question) = asked.iter().last().unwrap();
+        assert!(headers.contains("x-rtpflux-event: recording.storage"));
+        assert!(
+            headers.contains("x-rtpflux-signature: sha256="),
+            "{headers}"
+        );
+        assert_eq!(question["call_id"], "call-1@example");
+        assert_eq!(question["metadata"]["agent"], "42");
+        assert_eq!(
+            question["files"][0],
+            serde_json::json!({"name": "acme/c-1.wav", "content_type": "audio/wav", "size": 8})
+        );
+        let puts: Vec<_> = puts.iter().collect();
+        assert!(
+            puts[0]
+                .0
+                .starts_with("PUT /acme-eu/7/c-1.wav?X-Amz-Signature=w ")
+        );
+        assert_eq!(puts[0].2, b"RIFF....");
+        assert!(puts[1].0.starts_with("PUT /acme-eu/7/c-1.json?"));
+        let v: serde_json::Value = serde_json::from_slice(&posts.recv().unwrap().2).unwrap();
+        assert_eq!(
+            (&v["storage"], &v["bucket"]),
+            (&"eu-1".into(), &"acme-eu".into())
+        );
+        assert_eq!(v["files"][0]["key"], "7/c-1.wav");
+        assert_eq!(
+            v["files"][0]["url"],
+            format!("{other}/acme-eu/7/c-1.wav"),
+            "no signature"
+        );
+        assert_eq!(v["complete"], true);
+        assert_eq!(activity.uploads()[0]["bucket"], "acme-eu");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// No storage of its own, no usable answer, or a storage that fails
+    /// halfway: the whole recording goes to the configured bucket. With
+    /// `on_failure = "keep"` it stays on the disk instead.
+    #[cfg(feature = "s3")]
+    #[test]
+    fn without_a_usable_storage_the_default_or_the_disk() {
+        use crate::recording::resolver::{OnFailure, ResolverConfig};
+        // The other storage takes the first file, then fails three times.
+        let (other, _puts, other_server) = fake_s3(vec![200, 500, 500, 500]);
+        for (name, answer) in [
+            ("none", (204, String::new())),
+            ("own", (200, "{}".to_owned())),
+            ("refused", (403, String::new())),
+            ("nonsense", (200, "<html>".to_owned())),
+            ("halfway", (200, two_targets(&other))),
+        ] {
+            let (dir, files) = recorded(&format!("fallback-{name}"));
+            let (default, puts, default_server) = fake_s3(vec![200, 200]);
+            let (url, _asked, resolver_server) = answering(vec![answer]);
+            let resolver = ResolverConfig {
+                url,
+                attempts: 1,
+                ..Default::default()
+            };
+            let store = resolving(&default, &dir, &resolver);
+            assert_eq!(store.keep(&files, &meta()), Vec::<PathBuf>::new(), "{name}");
+            default_server.join().unwrap();
+            resolver_server.join().unwrap();
+            let lines: Vec<_> = puts.iter().map(|p| p.0).collect();
+            assert!(
+                lines[0].starts_with("PUT /rec/acme/c-1.wav?"),
+                "{name}: {lines:?}"
+            );
+            assert!(
+                lines[1].starts_with("PUT /rec/acme/c-1.json?"),
+                "{name}: {lines:?}"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+        other_server.join().unwrap();
+
+        let (dir, files) = recorded("fallback-keep");
+        let resolver = ResolverConfig {
+            url: "http://127.0.0.1:9/storage".to_owned(),
+            attempts: 2,
+            backoff_ms: 10,
+            on_failure: OnFailure::Keep,
+            ..Default::default()
+        };
+        let activity = std::sync::Arc::new(crate::recording::activity::Activity::default());
+        let store = resolving("http://127.0.0.1:9", &dir, &resolver)
+            .with_activity(std::sync::Arc::clone(&activity));
+        assert_eq!(store.keep(&files, &meta()), files);
+        assert!(files.iter().all(|f| f.exists()));
+        assert_eq!(activity.uploads()[0]["complete"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Against a real S3-compatible server, when one is named: set
     /// `RTPFLUX_S3_TEST_ENDPOINT` (e.g. `http://127.0.0.1:9000` for `MinIO`),
     /// `RTPFLUX_S3_TEST_BUCKET`, `AWS_ACCESS_KEY_ID` and
@@ -847,7 +1277,7 @@ mod tests {
             prefix: "rtpflux-test/".to_owned(),
             path_style: true,
             keep_local: true,
-            webhook: None,
+            ..S3Config::default()
         };
         let creds =
             rusty_s3::Credentials::new(env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY"));

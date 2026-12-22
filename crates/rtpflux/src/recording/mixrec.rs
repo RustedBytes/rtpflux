@@ -595,11 +595,12 @@ fn convert_one(
 /// first section's file, the tracks', whether all was uploaded, and what
 /// could not be converted (its spool kept). With no audio at all, it
 /// failed.
-pub(super) fn run(
+pub(super) fn run<'env>(
     job: &MixJob,
     conversion: &super::Conversion,
-    store: &super::store::Store,
-    events: Option<&crate::relay::media_events::MediaEvents>,
+    store: &'env super::store::Store,
+    events: Option<&'env crate::relay::media_events::MediaEvents>,
+    uploads: &super::convert::Uploads<'env>,
 ) {
     use crate::relay::media_events::{MediaEventKind, Subject};
     let mut audio = Vec::new();
@@ -645,34 +646,37 @@ pub(super) fn run(
             Converted::Failed(e) => errors.push(e),
         }
     }
-    let left = store.keep(&keep, &conversion.meta);
-    let uploaded = store.uploads().then_some(left.is_empty());
-    let Some(ev) = events else {
-        return;
-    };
-    let subject = Subject::Recording(job.recording_id.clone());
-    match audio.first() {
-        Some(first) => ev.emit(
-            subject,
-            MediaEventKind::RecordingDone {
-                file: Some(first.display().to_string()),
-                uploaded,
-                tracks,
-                errors,
-            },
-        ),
-        None => ev.emit(
-            subject,
-            MediaEventKind::Failed {
-                what: "recording",
-                reason: if errors.is_empty() {
-                    "no audio was recorded".to_owned()
-                } else {
-                    errors.join("; ")
+    let (meta, recording_id) = (conversion.meta.clone(), job.recording_id.clone());
+    uploads.run(move || {
+        let left = store.keep(&keep, &meta);
+        let uploaded = store.uploads().then_some(left.is_empty());
+        let Some(ev) = events else {
+            return;
+        };
+        let subject = Subject::Recording(recording_id);
+        match audio.first() {
+            Some(first) => ev.emit(
+                subject,
+                MediaEventKind::RecordingDone {
+                    file: Some(first.display().to_string()),
+                    uploaded,
+                    tracks,
+                    errors,
                 },
-            },
-        ),
-    }
+            ),
+            None => ev.emit(
+                subject,
+                MediaEventKind::Failed {
+                    what: "recording",
+                    reason: if errors.is_empty() {
+                        "no audio was recorded".to_owned()
+                    } else {
+                        errors.join("; ")
+                    },
+                },
+            ),
+        }
+    });
 }
 
 /// The spool of section `section` of a recording named `base` in `dir`:
