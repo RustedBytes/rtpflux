@@ -419,7 +419,7 @@ impl Worker {
             }
             self.sync_via(leg);
             let decision = relay::on_packet(self.legs.as_mut_slice(), leg, src, len, now);
-            self.taps_in(leg, (i * size, len));
+            self.arrived(leg, decision, (i * size, len), now);
             if self.subscriptions_in(leg, decision, (i * size, len), now) {
                 continue;
             }
@@ -461,6 +461,27 @@ impl Worker {
         if !self.wake_peers.is_empty() {
             self.wake_peers();
         }
+    }
+
+    /// Count an RTP packet of `leg`'s peer (not a stranger's) by its
+    /// header, and copy it to the leg's taps.
+    fn arrived(&mut self, leg: Slot, d: Decision, (at, len): (usize, usize), now: u64) {
+        if !leg.is_rtcp()
+            && !matches!(d, Decision::Drop(DropReason::WrongSource))
+            && let Some(r) = self.reception.get_mut(leg)
+            && let Some(&[_, _, s0, s1, t0, t1, t2, t3, c0, c1, c2, c3]) = self
+                .bufs
+                .get(at..at + len)
+                .and_then(<[u8]>::first_chunk::<12>)
+        {
+            r.packet(
+                u32::from_be_bytes([c0, c1, c2, c3]),
+                u16::from_be_bytes([s0, s1]),
+                u32::from_be_bytes([t0, t1, t2, t3]),
+                now,
+            );
+        }
+        self.taps_in(leg, (at, len));
     }
 
     /// [`Self::send`] each run of `items` that leaves by the same socket,

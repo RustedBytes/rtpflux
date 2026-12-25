@@ -109,6 +109,14 @@ pub(super) fn stream_dict(leg: &crate::relay::LegStats) -> B {
         ("stats", stats(leg.packets, leg.octets, leg.dropped)),
         ("DTMF", B::List(dtmf)),
     ];
+    let r = leg.reception;
+    if r.expected > 0 {
+        let mut received = vec![("expected", B::int(r.expected)), ("lost", B::int(r.lost))];
+        if let Some(us) = r.jitter_us {
+            received.push(("jitter us", B::int(u64::from(us))));
+        }
+        fields.push(("reception", B::dict(&received)));
+    }
     if leg.rtcp.reports > 0 {
         fields.push(("RTCP", rtcp_dict(&leg.rtcp)));
     }
