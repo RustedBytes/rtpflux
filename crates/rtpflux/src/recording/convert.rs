@@ -364,6 +364,10 @@ fn convert_all<'env>(
             continue;
         }
         let settings = job.conversion.settings;
+        if removed_empty(&job, activity) {
+            report(&job, None, None);
+            continue;
+        }
         // A conversion that panics (a codec on odd input) loses this
         // recording's audio file, not the relay: the pcap is kept.
         let converted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -415,6 +419,31 @@ fn convert_all<'env>(
             }
         }
     }
+}
+
+/// Whether the recording at `pcap` holds nothing but its file header.
+fn no_packets(pcap: &Path) -> bool {
+    let header = super::file_header();
+    std::fs::metadata(pcap).is_ok_and(|m| m.len() == header.len() as u64)
+        && std::fs::read(pcap).is_ok_and(|b| b == header)
+}
+
+/// Remove the recording if it got no packet (a leg of a forked call that
+/// only rang): not a failed conversion, and no file worth keeping. False
+/// when it did, or when the pcap itself is wanted.
+fn removed_empty(job: &Job, activity: &super::activity::Activity) -> bool {
+    let settings = job.conversion.settings;
+    if settings.format == Format::Pcap || settings.keep_pcap || !no_packets(&job.pcap) {
+        return false;
+    }
+    activity
+        .empty
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    log::debug!("recording: {}: no packets, removed", job.pcap.display());
+    if let Err(e) = std::fs::remove_file(&job.pcap) {
+        log::warn!("recording: removing {}: {e}", job.pcap.display());
+    }
+    true
 }
 
 /// Remove the partly written audio and report files (`*.part`) in `dir`
@@ -588,6 +617,68 @@ mod tests {
         assert!(e.to_string().contains("ZRTP"), "{e}");
         assert!(!output_path(&pcap, Format::Wav).exists());
         assert!(pcap.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Nothing but the file header: no failure and no file left, unless
+    /// the pcap is wanted.
+    #[test]
+    fn a_recording_without_packets_leaves_nothing() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("rtpflux-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pcap = dir.join("rang.pcap");
+        for (format, keep_pcap, removed) in [
+            (Format::Wav, false, true),
+            (Format::Wav, true, false),
+            (Format::Pcap, false, false),
+        ] {
+            drop(super::super::Recorder::open(&pcap).unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(Job {
+                pcap: pcap.clone(),
+                conversion: Conversion {
+                    settings: Settings {
+                        format,
+                        keep_pcap,
+                        ..Settings::default()
+                    },
+                    meta: Meta {
+                        call_id: "c".to_owned(),
+                        from_tag: "f".to_owned(),
+                        to_tag: None,
+                        section: 1,
+                        left_port: 30_000,
+                        opus_pts: Vec::new(),
+                        amr_pts: Vec::new(),
+                        amr_wb_pts: Vec::new(),
+                        metadata: std::collections::BTreeMap::new(),
+                        mixer_id: None,
+                    },
+                },
+                last: true,
+                mix: None,
+            })
+            .unwrap();
+            drop(tx);
+            let activity = super::super::activity::Activity::default();
+            run(
+                &rx,
+                &super::super::store::Store::Local,
+                false,
+                &activity,
+                None,
+            );
+            assert_eq!(!pcap.exists(), removed, "{format:?} {keep_pcap}");
+            assert_eq!(
+                activity.empty.load(Ordering::Relaxed),
+                u64::from(removed),
+                "{format:?} {keep_pcap}"
+            );
+            if removed {
+                assert_eq!(activity.conversions_failed.load(Ordering::Relaxed), 0);
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

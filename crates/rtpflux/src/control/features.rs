@@ -317,7 +317,7 @@ impl Control {
                         track: "",
                     };
                     let base = crate::recording::naming::render(&template, &fields);
-                    let path = free_path(&dir, &base, file);
+                    let path = claim_path(&dir, &base, file);
                     let spec = recording_spec(
                         &key,
                         to_tag.as_deref(),
@@ -668,7 +668,11 @@ fn dtmf_codes(code: Option<Value<'_>>) -> Result<Vec<u8>, Error> {
 /// name, later ones `-2`, `-3`, …; and a name some file already has (a
 /// template without the call-id, say) is never reused: the next number is
 /// taken, so no recording is ever appended to another's file.
-fn free_path(dir: &std::path::Path, base: &str, file: u32) -> std::path::PathBuf {
+///
+/// The file is created here, empty: its worker opens it only later, so
+/// until then the name of a recording just started (another dialog of a
+/// forked call) would still look free.
+fn claim_path(dir: &std::path::Path, base: &str, file: u32) -> std::path::PathBuf {
     let name = |n: u32| {
         if n == 0 {
             format!("{base}.pcap")
@@ -676,14 +680,24 @@ fn free_path(dir: &std::path::Path, base: &str, file: u32) -> std::path::PathBuf
             format!("{base}-{}.pcap", n + 1)
         }
     };
-    let taken = |n: u32| {
+    let claim = |n: u32| {
         let p = dir.join(name(n));
-        ["pcap", "wav", "flac", "opus", "mp3", "json"]
+        if ["wav", "flac", "opus", "mp3", "json"]
             .iter()
             .any(|x| p.with_extension(x).exists())
+        {
+            return false;
+        }
+        // Any other error (a missing directory, say) is the worker's to
+        // report when it opens the file.
+        !std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&p)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists)
     };
     let mut n = file;
-    while taken(n) && n < 10_000 {
+    while n < 10_000 && !claim(n) {
         n += 1;
     }
     dir.join(name(n))
@@ -829,6 +843,26 @@ mod tests {
         let e = read_media_file(big.to_str().unwrap()).unwrap_err();
         assert!(e.to_string().contains("larger than"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name is taken from the moment it is given, not from when a
+    /// worker opens the file; a finished recording's audio holds it too.
+    #[test]
+    fn two_recordings_never_get_one_name() {
+        let dir = std::env::temp_dir().join(format!("rtpflux-claim-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("call-3.mp3"), "audio").unwrap();
+        let names: Vec<_> = (0..3).map(|_| claim_path(&dir, "call", 0)).collect();
+        assert_eq!(
+            names,
+            ["call.pcap", "call-2.pcap", "call-4.pcap"].map(|n| dir.join(n))
+        );
+        // The claimed file is empty: a recorder starts it from its header.
+        drop(crate::recording::Recorder::open(&names[0]).unwrap());
+        assert_eq!(std::fs::metadata(&names[0]).unwrap().len(), 24);
+        std::fs::remove_dir_all(&dir).unwrap();
+        // No directory: no endless search; opening it reports why.
+        assert_eq!(claim_path(&dir, "call", 0), dir.join("call.pcap"));
     }
 
     /// `denoise` and `agc` in `start recording` override the defaults.

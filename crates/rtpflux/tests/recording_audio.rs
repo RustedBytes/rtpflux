@@ -623,3 +623,84 @@ fn per_call_paths_and_names() {
     drop(c);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A call forked to two devices, recorded under a name both dialogs share:
+/// each has a file of its own (they used to write into one, which was then
+/// unreadable), the answered one is converted, the one that only rang
+/// leaves nothing.
+#[test]
+fn a_forked_call_keeps_its_recording() {
+    let dir = temp_dir("fork");
+    let mut c = control(&dir, 46_900);
+    let (a, b) = (endpoint(), endpoint());
+    let offer = sdp(a.local_addr().unwrap().port(), false);
+    for branch in [&b"leg0"[..], b"leg1"] {
+        ng(
+            &mut c,
+            &[
+                ("command", b"offer"),
+                ("call-id", b"fork"),
+                ("from-tag", b"f"),
+                ("via-branch", branch),
+                ("sdp", offer.as_bytes()),
+            ],
+        );
+    }
+    let answer = sdp(b.local_addr().unwrap().port(), false);
+    // Recording starts before the answer: neither dialog has a to-tag yet.
+    ng(
+        &mut c,
+        &[
+            ("command", b"start recording"),
+            ("call-id", b"fork"),
+            ("recording-pattern", b"{call_id}-{to_tag}-{section}"),
+            ("format", b"wav"),
+        ],
+    );
+    let to_a = ng(
+        &mut c,
+        &[
+            ("command", b"answer"),
+            ("call-id", b"fork"),
+            ("from-tag", b"f"),
+            ("to-tag", b"t"),
+            ("via-branch", b"leg1"),
+            ("sdp", answer.as_bytes()),
+        ],
+    );
+    std::thread::sleep(Duration::from_millis(50));
+    for k in 0..25u16 {
+        let mut p = vec![0x80, 0];
+        p.extend_from_slice(&k.to_be_bytes());
+        p.extend_from_slice(&(u32::from(k) * 160).to_be_bytes());
+        p.extend_from_slice(&0xA0A0u32.to_be_bytes());
+        p.extend(tone(usize::from(k)).iter().map(|&s| linear_to_ulaw(s)));
+        a.send_to(&p, relay_port(&to_a)).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    ng(&mut c, &[("command", b"delete"), ("call-id", b"fork")]);
+    let files = || {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let end = Instant::now() + Duration::from_secs(60);
+    let wavs = |names: &[String]| -> Vec<PathBuf> {
+        let paths = names.iter().map(|n| dir.join(n));
+        paths
+            .filter(|p| p.extension().is_some_and(|x| x == "wav"))
+            .collect()
+    };
+    // The audio and its JSON report, and nothing else.
+    while files().len() != 2 || wavs(&files()).len() != 1 {
+        assert!(Instant::now() < end, "{:?}", files());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let wav = wavs(&files()).remove(0);
+    let (_, channels, samples) = decoded(&wav);
+    assert!(level(&samples, channels, 0, 0.1, 0.9) > 0.1, "the caller");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

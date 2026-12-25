@@ -361,7 +361,9 @@ on the threads that relay media.
   is set. If a conversion fails, the pcap always stays, and the reason is
   logged. A section without audio rtpflux decodes (G.711, G.722, G.729,
   Opus, and AMR with the `amr` feature; not a video stream, for example)
-  is not converted; its pcap is kept. Wideband audio (G.722, AMR-WB)
+  is not converted; its pcap is kept. A recording without a single packet
+  (a leg of a forked call that only rang) leaves no file, unless
+  `keep_pcap` is set or the format is `pcap`. Wideband audio (G.722, AMR-WB)
   keeps its band at 16 and 48 kHz outputs; at 8 and 24 kHz it goes
   through 8 kHz.
 - If rtpflux stops while a call is being recorded, its pcap is kept.

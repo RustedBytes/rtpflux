@@ -27,6 +27,9 @@ pub struct Activity {
     pub converted: AtomicU64,
     /// Conversions that failed (the pcap is kept).
     pub conversions_failed: AtomicU64,
+    /// Recordings that ended without a single packet: nothing to convert,
+    /// removed.
+    pub empty: AtomicU64,
     /// Files uploaded to S3.
     pub uploaded: AtomicU64,
     /// Files whose every upload attempt failed (kept locally).

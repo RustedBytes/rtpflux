@@ -79,6 +79,7 @@ rtpflux_ng_requests_total{command="answer"} 1
 | `rtpflux_ng_retransmissions_total` | counter | Repeated ng requests answered from the reply cache |
 | `rtpflux_recordings_converted_total` | counter | Recordings converted when they ended (or kept as pcap) |
 | `rtpflux_recording_conversions_failed_total` | counter | Recording conversions that failed (the pcap is kept) |
+| `rtpflux_recordings_empty_total` | counter | Recordings that ended without a single packet, such as a leg of a forked call that only rang (removed) |
 | `rtpflux_recording_uploads_total` | counter | Recording files uploaded to S3 |
 | `rtpflux_recording_upload_failures_total` | counter | Recording files not uploaded after every attempt (kept locally) |
 | `rtpflux_recording_webhooks_delivered_total` | counter | Upload notifications the webhook answered with 2xx |
