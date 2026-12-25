@@ -358,7 +358,7 @@ type RecordingCounter = (
     fn(&crate::recording::activity::Activity) -> &AtomicU64,
 );
 
-const RECORDING_COUNTERS: [RecordingCounter; 7] = [
+const RECORDING_COUNTERS: [RecordingCounter; 8] = [
     (
         "rtpflux_recordings_converted_total",
         "Recordings converted when they ended (or kept as pcap).",
@@ -368,6 +368,11 @@ const RECORDING_COUNTERS: [RecordingCounter; 7] = [
         "rtpflux_recording_conversions_failed_total",
         "Recording conversions that failed (the pcap is kept).",
         |r| &r.conversions_failed,
+    ),
+    (
+        "rtpflux_recordings_empty_total",
+        "Recordings that ended without a single packet (removed).",
+        |r| &r.empty,
     ),
     (
         "rtpflux_recording_uploads_total",
