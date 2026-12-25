@@ -144,6 +144,31 @@ fn relays_both_directions_unchanged() {
     assert_eq!(settled(&mut r, |t| t.forwarded == 2).forwarded, 2);
 }
 
+/// What does not reach the relay is told by its own count, though no
+/// endpoint sends RTCP; a stranger's packets are not in it.
+#[test]
+fn packets_lost_on_the_way_to_the_relay_are_counted() {
+    let mut r = relay(49_700, 32, 60);
+    let (a, b, stranger) = (endpoint(), endpoint(), endpoint());
+    let ports = call(&mut r, &a, &b, Learning::Off, true);
+    for seq in (0..100u16).filter(|s| s % 10 != 5) {
+        a.send_to(&rtp_packet(seq.wrapping_add(65_500)), ports.a)
+            .unwrap();
+        assert!(recv(&b).is_some());
+    }
+    stranger.send_to(&rtp_packet(7), ports.a).unwrap();
+    b.send_to(&rtp_packet(1), ports.b).unwrap();
+    assert!(recv(&a).is_some());
+    let t = settled(&mut r, |t| (t.forwarded, t.dropped) == (91, 1));
+    assert_eq!((t.forwarded, t.dropped), (91, 1));
+    let legs = r.query(ports.id).expect("the call is there");
+    let of = |i: usize| (legs[i].reception.expected, legs[i].reception.lost);
+    assert_eq!(
+        [of(0), of(1), of(2), of(3)],
+        [(100, 10), (0, 0), (1, 0), (0, 0)]
+    );
+}
+
 #[test]
 fn rtcp_is_relayed_on_the_odd_port() {
     let mut r = relay(47_500, 32, 60);

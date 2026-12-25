@@ -258,6 +258,7 @@ tags:
             endpoint: { family: IPv4, address: 192.0.2.10, port: 40000 }
             stats:    { packets: 750, bytes: 129000, errors: 0 }
             DTMF:     [ { event: "5", timestamp: 3200, duration: 160 } ]
+            reception: { expected: 752, lost: 2, jitter us: 1800 }
             RTCP:     { reports: 6, SSRC: 1234, fraction lost: 0,
                         packets lost: 0, jitter: 12, RTT: 41, ... }
           - local port: 30001                       # the relay's RTCP port
@@ -293,6 +294,8 @@ tags:
   subscription is reported when it is that tag's or one of its sources'.
 - `DTMF` lists detected key presses; see
   [Call features](call-features.md#dtmf-detection).
+- `reception` is how the endpoint's RTP reaches the relay, counted by the
+  relay itself; see [Call features](call-features.md#reception).
 - `RTCP` appears once the endpoint has sent RTCP reports; see
   [Call features](call-features.md#rtcp-statistics).
 

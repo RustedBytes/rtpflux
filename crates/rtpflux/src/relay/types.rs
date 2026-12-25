@@ -506,6 +506,8 @@ pub struct LegStats {
     /// What the peer's RTCP reports said (RTCP legs, or RTP legs with
     /// `rtcp-mux`).
     pub rtcp: RtcpStats,
+    /// How the peer's RTP reaches the relay (RTP legs).
+    pub reception: rtpflux_core::reception::Counts,
     /// Packets and octets sent to the peer as copies (a subscription's
     /// leg).
     pub copied: [u64; 2],

@@ -54,8 +54,8 @@ use nix::sys::socket::{
 use rtpflux_core::dtls::Role;
 use rtpflux_core::dtmf::{Detector, Finished};
 use rtpflux_core::latch::Latch;
-use rtpflux_core::relay::Slot;
-use rtpflux_core::relay::{self, Decision, Leg};
+use rtpflux_core::reception::Reception;
+use rtpflux_core::relay::{self, Decision, DropReason, Leg, Slot};
 use rtpflux_core::stun::{self, Answer, Credentials, Kind};
 use rtpflux_srtp::{Protect, Unprotect};
 use slots::PerSlot;
@@ -432,6 +432,8 @@ pub(super) struct Worker {
     wake_peers: Vec<Arc<EventFd>>,
     /// Per slot: what the peer's RTCP reports said, and the SRs it sent.
     rtcp: PerSlot<RtcpLeg>,
+    /// Per RTP slot: how the peer's packets reach the relay.
+    reception: PerSlot<Reception>,
     /// Per RTP slot: what of the side's RTP is not relayed, or copied
     /// (the `features::BLOCK_*` bits).
     blocked: PerSlot<u8>,
@@ -538,6 +540,7 @@ impl Worker {
             copied: PerSlot::filled(slots, [0; 2]),
             blocked: PerSlot::filled(slots, 0),
             rtcp: PerSlot::filled(slots, RtcpLeg::default()),
+            reception: PerSlot::filled(slots, Reception::default()),
             transcode: PerSlot::with(slots, || None),
             repack: PerSlot::with(slots, || None),
             repack_slots: Vec::new(),

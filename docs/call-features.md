@@ -775,6 +775,27 @@ ends have one, and another in the middle would only add delay.
 `[audio] opus_fec_loss` protects the other direction: the relay's Opus
 encoders add in-band FEC, sized for that loss, for the receiver to use.
 
+## Reception
+
+Many endpoints and carriers send no RTCP, and those that do report only
+what they receive. How their own media reaches the relay, the relay counts
+itself, from the RTP headers, and shows per stream in `query`:
+
+```text
+reception:
+  expected: 1502            # packets announced by the sequence numbers
+  lost: 21                  # those that did not arrive
+  jitter us: 1800           # interarrival jitter now (RFC 3550), microseconds
+```
+
+- Packets that arrive late are not lost; the same packet twice counts once.
+- A new SSRC, or a jump of more than 3000 sequence numbers, starts another
+  stream: the counts go on, the gap is not a loss.
+- `jitter us` is there once the clock rate is known: it is told from the
+  pace of the timestamps, after 0.4 s.
+- Packets relayed by the [XDP fast path](xdp.md) are not seen here: they
+  are neither expected nor lost.
+
 ## RTCP statistics
 
 Endpoints send RTCP reports about the media they receive. rtpflux reads

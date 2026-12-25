@@ -289,6 +289,9 @@ impl Worker {
             if let Some(r) = self.rtcp.get_mut(slot) {
                 *r = RtcpLeg::default();
             }
+            if let Some(r) = self.reception.get_mut(slot) {
+                *r = Reception::default();
+            }
             if let Some(t) = self.transcode.get_mut(slot) {
                 *t = None;
             }
@@ -485,6 +488,10 @@ impl Worker {
                     .rtcp
                     .get(slot)
                     .map_or_else(RtcpStats::default, |r| r.stats),
+                reception: self
+                    .reception
+                    .get(slot)
+                    .map_or_else(Default::default, Reception::counts),
                 copied: self.copied.get(slot).copied().unwrap_or_default(),
             }
         }))
@@ -508,6 +515,11 @@ impl Worker {
                     leg.packets += packets[d];
                     leg.octets += octets[d];
                     to = (packets[d] > 0).then_some(leg.partner);
+                }
+                if packets[d] > 0
+                    && let Some(r) = self.reception.get_mut(slot)
+                {
+                    r.interrupt();
                 }
                 // Whoever it was sent to is alive too, in another call as
                 // well ([`Worker::mark_sent`]), or on another worker.
