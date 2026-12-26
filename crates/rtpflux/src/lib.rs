@@ -8,6 +8,7 @@ pub mod config;
 pub mod control;
 pub mod daemon;
 pub mod dtls;
+pub mod dtls_file;
 pub mod lifecycle;
 pub mod media_file;
 pub mod metrics;

@@ -9,9 +9,9 @@
 //! layout and telephone-event types, so its endpoints, which keep sending
 //! to the same ports, carry on. What was blocked stays blocked, a
 //! recording goes on in the same file, and an announcement goes on from
-//! where it was (or not at all if it would have ended meanwhile). DTLS-SRTP keys live in the DTLS association
-//! and are not written: a DTLS side waits for a new handshake after a
-//! restart.
+//! where it was (or not at all if it would have ended meanwhile). DTLS-SRTP keys
+//! are not written here, but once, as the relay stops ([`crate::dtls_file`]);
+//! without them a DTLS side waits for a new handshake.
 
 use crate::relay::{
     Codec, DtlsRole, DtlsSide, DtmfXcode, IceCandidate, IceCreds, IcePeer, Inbound, MasterKey,
@@ -670,7 +670,7 @@ pub fn key_of(text: &str) -> Option<MasterKey> {
     key.with_policy(policy)
 }
 
-fn fingerprint_text(f: &Fingerprint) -> String {
+pub(crate) fn fingerprint_text(f: &Fingerprint) -> String {
     let digest: Vec<String> = f.digest().iter().map(|b| format!("{b:02X}")).collect();
     format!("{} {}", f.hash.name(), digest.join(":"))
 }

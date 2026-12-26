@@ -38,6 +38,7 @@
 mod cipher;
 mod protect;
 mod replay;
+mod resume;
 mod ssrc;
 mod suite;
 mod unprotect;
@@ -53,6 +54,7 @@ use cipher::{SessionKeys, rtcp_iv, rtp_iv};
 pub use protect::Protect;
 pub use replay::MAX_SOURCES;
 use replay::{SeqState, Sources, at_chunk, at_chunk_mut, be16, index, rtp_header_len, ssrc_at};
+pub use resume::{SourceState, Window};
 pub use ssrc::Ssrc;
 use suite::master_key;
 pub use suite::{MasterKey, Policy, Suite};

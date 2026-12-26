@@ -80,6 +80,9 @@ impl Worker {
                     | Command::ListenIncoming(_)
                     | Command::Unlisten { .. }),
                 ) => self.apply_joining(cmd),
+                Ok(Command::TakeDtls { reply }) => {
+                    let _ = reply.try_send(self.take_dtls());
+                }
                 Ok(Command::Query { call, reply }) => {
                     let _ = reply.try_send(self.query(call));
                 }
@@ -189,6 +192,9 @@ impl Worker {
                 .dtls
                 .filter(|_| !(rtcp && leg.media.rtcp_mux))
                 .map(|side| Box::new(DtlsLeg::new(side, now)));
+            if let Some(kept) = &leg.kept {
+                self.resume_dtls(slot, leg.media.dtls, kept);
+            }
             self.ice[slot] = leg.media.ice;
             self.dtmf[slot] = leg
                 .media
@@ -343,6 +349,7 @@ impl Worker {
                 .get(s_rtp)
                 .and_then(Option::as_ref)
                 .is_some_and(|l| !own.contains(&l.partner));
+        let mut rtp_kept = false;
         for (slot, latch, is_rtcp) in [(s_rtp, rtp, false), (s_rtcp, rtcp, true)] {
             if let Some(Some(leg)) = self.legs.get_mut(slot) {
                 leg.latch = latch;
@@ -385,29 +392,7 @@ impl Worker {
                 }
             }
             if let Some(side) = media.dtls {
-                // RFC 5763 §6.7.1: the same role and certificate keep the
-                // association (and its keys); another certificate's
-                // fingerprints (the endpoint was replaced) start a new one.
-                let kept = matches!(self.dtls.get(slot), Some(Some(l)) if l.side.role == side.role
-                    && l.assoc.as_ref().is_none_or(|a| a.serves(&side.remote)));
-                let wanted = !(is_rtcp && media.rtcp_mux);
-                if kept {
-                    let progress = self.dtls[slot].as_mut().and_then(|l| {
-                        l.side = side;
-                        l.assoc.as_mut().map(|a| a.set_remote(side.remote))
-                    });
-                    if let Some(p) = progress {
-                        let mut t = self.dtls_tables();
-                        t.install(slot, p, None);
-                        let done = t.done;
-                        self.report_dtls(done);
-                    }
-                } else if let Some(d) = self.dtls.get_mut(slot) {
-                    *d = wanted.then(|| Box::new(DtlsLeg::new(side, 0)));
-                    if let Some(c) = self.crypto.get_mut(slot) {
-                        *c = LegCrypto::new(srtp, is_rtcp, true);
-                    }
-                }
+                rtp_kept = self.update_dtls(slot, side, media, rtp_kept);
                 continue;
             }
             if let Some(d) = self.dtls.get_mut(slot) {

@@ -647,3 +647,69 @@ fn sdes_session_parameters_switch_protection_off() {
     let back = Unprotect::from_key(&key).rtcp(&mut buf, n).unwrap();
     assert_eq!(&buf[..back], &rr[..]);
 }
+
+/// Both ends of a call through a restart of one: everything goes on, past
+/// a rollover, and nothing is encrypted or accepted twice.
+#[test]
+fn a_context_goes_on_where_it_stopped() {
+    let rr = [0x80u8, 201, 0, 1, 0, 0, 0, 7];
+    for suite in [Suite::AesCm128HmacSha1_80, Suite::AeadAes128Gcm] {
+        let key = MasterKey::new(suite, &vec![5; suite.master_len()]).unwrap();
+        let (mut tx, mut rx) = (Protect::from_key(&key), Unprotect::from_key(&key));
+        let mut last = Vec::new();
+        for seq in [65_534, 65_535, 0, 1] {
+            last = protect(&mut tx, &rtp_packet(seq, 7, 1));
+            let mut buf = last.clone();
+            rx.rtp(&mut buf, last.len()).unwrap();
+        }
+        let send_rr = |tx: &mut Protect| {
+            let mut buf = [0u8; 64];
+            buf[..rr.len()].copy_from_slice(&rr);
+            let n = tx.rtcp(&mut buf, rr.len()).unwrap();
+            buf[..n].to_vec()
+        };
+        let mut report = send_rr(&mut tx);
+        let n = report.len();
+        rx.rtcp(&mut report, n).unwrap();
+        // The peer of the one restarted keeps its context.
+        let (mut peer_rx, mut peer_tx) = (rx.clone(), tx.clone());
+
+        // The sender restarts.
+        let mut tx = Protect::resume(&key, tx.sources()).unwrap();
+        let mut again = rtp_packet(1, 7, 2);
+        let len = again.len();
+        again.resize(len + MAX_RTP_TAG, 0);
+        assert_eq!(tx.rtp(&mut again, len), Err(Error::Replay), "{suite:?}");
+        let mut next = protect(&mut tx, &rtp_packet(2, 7, 1));
+        let n = next.len();
+        let n = peer_rx.rtp(&mut next, n).expect("at rollover counter 1");
+        assert_eq!(next[..n], rtp_packet(2, 7, 1)[..], "{suite:?}");
+        let mut report = send_rr(&mut tx);
+        let n = report.len();
+        peer_rx.rtcp(&mut report, n).expect("a new SRTCP index");
+
+        // The receiver restarts.
+        let mut rx = Unprotect::resume(&key, rx.sources()).unwrap();
+        let n = last.len();
+        assert_eq!(rx.rtp(&mut last, n), Err(Error::Replay), "{suite:?}");
+        let mut next = protect(&mut peer_tx, &rtp_packet(2, 7, 1));
+        let n = next.len();
+        rx.rtp(&mut next, n).expect("at rollover counter 1");
+    }
+}
+
+#[test]
+fn no_source_is_left_out_when_a_context_goes_on() {
+    let key = MasterKey::new(Suite::AesCm128HmacSha1_80, &[5; 30]).unwrap();
+    let source = |ssrc| SourceState {
+        ssrc: Ssrc::new(ssrc),
+        seq: None,
+        rtp: None,
+        rtcp_index: 0,
+        rtcp: None,
+    };
+    let many = u32::try_from(MAX_SOURCES).unwrap();
+    assert!(Protect::resume(&key, (0..many).map(source)).is_some());
+    assert!(Protect::resume(&key, (0..=many).map(source)).is_none());
+    assert!(Unprotect::resume(&key, [source(1), source(1)]).is_none());
+}

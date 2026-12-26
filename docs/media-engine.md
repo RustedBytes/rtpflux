@@ -55,7 +55,9 @@ ways (`relay/worker/connect.rs`). Codecs are converted when they differ
 - The state file and Redis hold every dialog with its ports, addresses,
   keys, ICE credentials, pending offers, `track-state` checkpoints,
   subscriptions, connections, copies, labels and per-call features
-  (`state.rs`, `control/persist.rs`). DTLS associations, announcements
+  (`state.rs`, `control/persist.rs`). DTLS keys are handed
+  to the next relay at a graceful stop only (`relay/kept.rs`,
+  `dtls_file.rs`). Announcements
   from a `blob`, `play DTMF` in progress and counters are not kept.
   Redis being down never blocks the control thread.
 

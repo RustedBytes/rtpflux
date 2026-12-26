@@ -192,6 +192,24 @@ impl Identity {
         })
     }
 
+    /// The identity [`Identity::der`] gave: the same certificate.
+    ///
+    /// # Errors
+    ///
+    /// When the private key cannot be read.
+    pub fn from_der(certificate: Vec<u8>, private_key: Vec<u8>) -> Result<Self, DtlsError> {
+        use p256::pkcs8::DecodePrivateKey as _;
+        // Checked here: the engine would find out in a handshake.
+        p256::ecdsa::SigningKey::from_pkcs8_der(&private_key).map_err(dtls_error)?;
+        Self::with_certificate((certificate, private_key))
+    }
+
+    /// The certificate and its private key (PKCS #8), in DER.
+    #[must_use]
+    pub fn der(&self) -> (&[u8], &[u8]) {
+        (&self.certificate.certificate, &self.certificate.private_key)
+    }
+
     /// The `a=fingerprint` value of the relay's certificate.
     #[must_use]
     pub fn fingerprint(&self) -> &str {
