@@ -128,7 +128,7 @@ rtpflux supports both variants:
 | 4 | Loss on the subscriber's line: NACK answered with RTX from the cache (checked). Not run under `tc netem` loss. |
 | 5 | Phase 2 (simulcast). |
 | 6 | Moderation, the moderator's pause with events: done. |
-| 7 | A restart of rtpflux: routers back with the same ids and slot SSRCs (checked). Real ICE/DTLS renewal with browsers: not run. |
+| 7 | A restart of rtpflux: routers back with the same ids and slot SSRCs (checked). DTLS keys go on after a graceful stop; browsers in a room through a restart: not run. |
 | 8 | Tenant isolation: done. |
 | 9 | Ordinary calls unchanged: `video: "sfu"` is opt-in, and the full test suite passes. |
 

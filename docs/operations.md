@@ -171,9 +171,22 @@ same ports**, with:
 Phones keep sending to the same ports during the restart and carry on
 when the relay is back. Packets that arrive while it is down are lost.
 
-**Limitation:** DTLS keys are not saved. A WebRTC side has to make a new
-DTLS handshake, which browsers do only when renegotiating. In practice,
-browser calls do not survive a restart.
+Browser calls (DTLS-SRTP) survive a **graceful** stop: SIGTERM, which is
+what `systemctl restart` and `docker stop` send. As it stops, the relay
+gives up their keys and SRTP state, with its certificate, to
+`state.json.dtls` beside the state file. The next start removes the file
+first, then goes on where the last relay stopped: no new handshake, and the
+same fingerprint in later SDP. The file holds the SRTP keys and the
+certificate's private key (mode 0600), and is not used when it is more
+than ten minutes old or from before a reboot.
+
+**Limitation:** the keys are not written while the relay runs, nor to
+Redis. SRTP must never encrypt twice at one packet index, so a relay goes
+on from exactly where the last one stopped or not at all. After a crash or
+SIGKILL, or on another host, a WebRTC side has to make a new DTLS
+handshake, which browsers do only when renegotiating, and its call is
+silent until then. Give the relay time to stop (`TimeoutStopSec`,
+`docker stop -t`).
 
 ### State in Redis
 

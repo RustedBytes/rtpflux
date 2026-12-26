@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::relay::kept::{KeptLeg, TakenDtls};
 
 /// How often a DTLS client resends its first flight while unanswered.
 pub(super) const DTLS_RETRY_MS: u64 = 1_000;
@@ -20,6 +21,9 @@ pub(super) struct DtlsLeg {
     hello: Vec<Vec<u8>>,
     /// When it was sent last.
     sent_ms: u64,
+    /// Keyed before the restart (`relay::kept`): there is no association,
+    /// and the relay starts none; the peer still may.
+    pub(super) resumed: bool,
 }
 
 impl DtlsLeg {
@@ -30,7 +34,23 @@ impl DtlsLeg {
             started_ms: now,
             hello: Vec::new(),
             sent_ms: now,
+            resumed: false,
         }
+    }
+
+    /// Whether what there is with the peer goes on for `side`: the same
+    /// role and certificate.
+    pub(super) fn serves(&self, side: &DtlsSide) -> bool {
+        // (Resumed, it has no certificate to check: only what was signalled.)
+        let signalled = || {
+            let mut again = side.remote.iter().flatten();
+            again.any(|f| self.side.remote.contains(&Some(*f)))
+        };
+        self.side.role == side.role
+            && match &self.assoc {
+                Some(a) => a.serves(&side.remote),
+                None => !self.resumed || signalled(),
+            }
     }
 }
 
@@ -169,6 +189,7 @@ impl Worker {
             };
             let unanswered = !leg.hello.is_empty();
             match &leg.assoc {
+                None if leg.resumed => continue,
                 Some(a) if !a.handshaking() => continue,
                 Some(_) if !unanswered => {
                     let mut t = self.dtls_tables();
@@ -220,6 +241,91 @@ impl Worker {
                     }
                 }
             }
+        }
+    }
+
+    /// The peer of `slot` was signalled again, as `side`. Returns whether
+    /// what there was with it goes on; `rtp_kept`: whether it did on its
+    /// RTP leg, when `slot` is the RTCP one.
+    pub(super) fn update_dtls(
+        &mut self,
+        slot: Slot,
+        side: DtlsSide,
+        media: &Media,
+        rtp_kept: bool,
+    ) -> bool {
+        // RFC 5763 §6.7.1: the same role and certificate keep the
+        // association (and its keys); another certificate's fingerprints
+        // (the endpoint was replaced) start a new one.
+        let kept = matches!(self.dtls.get(slot), Some(Some(l)) if l.serves(&side));
+        if kept {
+            let progress = self.dtls[slot].as_mut().and_then(|l| {
+                l.side = side;
+                l.assoc.as_mut().map(|a| a.set_remote(side.remote))
+            });
+            if let Some(p) = progress {
+                let mut t = self.dtls_tables();
+                t.install(slot, p, None);
+                let done = t.done;
+                self.report_dtls(done);
+            }
+            return true;
+        }
+        let muxed = slot.is_rtcp() && media.rtcp_mux;
+        if muxed && rtp_kept && matches!(self.dtls.get(slot), Some(None)) {
+            // As before: under the RTP leg's keys, which stay.
+            return true;
+        }
+        if let Some(d) = self.dtls.get_mut(slot) {
+            *d = (!muxed).then(|| Box::new(DtlsLeg::new(side, 0)));
+        }
+        if let Some(c) = self.crypto.get_mut(slot) {
+            *c = LegCrypto::new(media.srtp, slot.is_rtcp(), true);
+        }
+        false
+    }
+
+    /// Give up the keys and SRTP state of the DTLS legs (`relay::kept`):
+    /// from here on they are held, as before their handshake.
+    pub(super) fn take_dtls(&mut self) -> TakenDtls {
+        let slots: Vec<Slot> = self.calls.values().flat_map(|c| c.slots).collect();
+        let mut any = false;
+        let mut taken = Vec::new();
+        for slot in slots {
+            let Some(side) = self.dtls.get(slot).and_then(Option::as_ref).map(|l| l.side) else {
+                continue;
+            };
+            any = true;
+            // RTCP muxed with RTP has contexts of its own, under its keys.
+            let muxed = !slot.is_rtcp() && self.muxed.get(slot).copied().unwrap_or(false);
+            for s in [Some(slot), muxed.then_some(slot.rtcp())]
+                .into_iter()
+                .flatten()
+            {
+                let leg = self.crypto.get_mut(s).and_then(Option::as_mut);
+                if let Some(leg) = leg.and_then(|c| c.take_kept(side)) {
+                    taken.push((s, leg));
+                }
+            }
+        }
+        (any, taken)
+    }
+
+    /// The leg of `slot` goes on with the keys it had before the restart,
+    /// if they are those of the peer it has now (`side`).
+    pub(super) fn resume_dtls(&mut self, slot: Slot, side: Option<DtlsSide>, kept: &KeptLeg) {
+        if side != Some(kept.side) {
+            return;
+        }
+        let Some(resumed) = LegCrypto::resume(kept, slot.is_rtcp()) else {
+            log::warn!("dtls: the kept SRTP state of slot {slot} cannot be used");
+            return;
+        };
+        if let Some(c) = self.crypto.get_mut(slot) {
+            *c = Some(resumed);
+        }
+        if let Some(Some(l)) = self.dtls.get_mut(slot) {
+            l.resumed = true;
         }
     }
 

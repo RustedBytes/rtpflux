@@ -366,7 +366,12 @@ impl Control {
     /// the state file and Redis; returns how many were restored. Dialogs
     /// that cannot be restored are logged and skipped.
     pub fn restore(&mut self) -> usize {
-        self.restore_state()
+        let restored = self.restore_state();
+        let unused = self.relay.forget_kept();
+        if unused > 0 {
+            log::info!("dtls: {unused} kept leg(s) of calls not restored");
+        }
+        restored
     }
 
     /// Once the ledger is open: the keyed outcomes the journal held go
@@ -380,7 +385,8 @@ impl Control {
     }
 
     /// The last thing written at a stop: the whole state, its learned peers
-    /// with it, as a new snapshot (and the journal closed).
+    /// with it, as a new snapshot (and the journal closed), and the DTLS
+    /// calls' keys, which the relay gives up.
     pub fn save_final(&mut self) {
         self.ownership_flush();
         if self.journal.is_some() {
@@ -390,6 +396,22 @@ impl Control {
             }
         }
         self.save();
+        self.keep_dtls();
+    }
+
+    /// The very last: the DTLS calls' keys, taken from the relay, for the
+    /// next one ([`crate::dtls_file`]).
+    fn keep_dtls(&mut self) {
+        let Some(path) = self.state_file.as_deref().map(crate::dtls_file::path) else {
+            return;
+        };
+        let Some(kept) = self.relay.take_dtls() else {
+            return;
+        };
+        match crate::dtls_file::write(&path, &kept, unix_ms()) {
+            Ok(()) => log::info!("dtls: {} leg(s) kept for the next start", kept.legs.len()),
+            Err(e) => log::warn!("dtls: writing {}: {e}", path.display()),
+        }
     }
 
     /// After the restart: the journal's new generation begins with the

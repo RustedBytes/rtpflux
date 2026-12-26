@@ -260,6 +260,8 @@ impl Relay {
         };
         let id = self.next_id;
         self.next_id = id.next();
+        // Ports are given again after a restart only: `kept` is empty but then.
+        let mut kept = |port: u16| self.kept.remove(&port).map(Box::new);
         // Legs: what arrives from A on A's sockets goes to B, and vice versa.
         let legs = [
             LegInit {
@@ -268,6 +270,7 @@ impl Relay {
                 latch: latch_of(&a, a.rtp),
                 partner: slot(pb),
                 media: Media::of(&a),
+                kept: kept(pa),
             },
             LegInit {
                 slot: slot(pa).rtcp(),
@@ -275,6 +278,7 @@ impl Relay {
                 latch: latch_of(&a, rtcp_of(&a)),
                 partner: slot(pb).rtcp(),
                 media: Media::of(&a),
+                kept: kept(pa.wrapping_add(1)),
             },
             LegInit {
                 slot: slot(pb),
@@ -282,6 +286,7 @@ impl Relay {
                 latch: latch_of(&b, b.rtp),
                 partner: slot(pa),
                 media: Media::of(&b),
+                kept: kept(pb),
             },
             LegInit {
                 slot: slot(pb).rtcp(),
@@ -289,6 +294,7 @@ impl Relay {
                 latch: latch_of(&b, rtcp_of(&b)),
                 partner: slot(pa).rtcp(),
                 media: Media::of(&b),
+                kept: kept(pb.wrapping_add(1)),
             },
         ];
         let cmd = Command::AddCall {

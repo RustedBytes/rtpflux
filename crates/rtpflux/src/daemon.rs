@@ -596,6 +596,19 @@ fn start_native(
     Ok((addrs, threads))
 }
 
+/// The relay, with the keys of the browser calls there were as the last one
+/// stopped.
+fn start_relay(config: &Config) -> Result<Relay, StartError> {
+    let state_file = config.sessions.state_file.as_deref();
+    let kept = state_file.and_then(|f| {
+        crate::dtls_file::take(
+            &crate::dtls_file::path(f),
+            crate::relay::media_events::unix_ms(),
+        )
+    });
+    Relay::start_keeping(config, kept).map_err(StartError::Relay)
+}
+
 /// The control plane over `relay`: state file (dialogs restored from it)
 /// and recording directory (created) from the configuration.
 fn control_for(relay: Relay, config: &Config) -> Control {
@@ -689,7 +702,7 @@ impl Daemon {
                 i.advertised()
             );
         }
-        let mut relay = Relay::start(config).map_err(StartError::Relay)?;
+        let mut relay = start_relay(config)?;
         let budget = socket_budget();
         if let Some(b) = budget {
             log::info!("relay: up to {b} media sockets (the open-file limit less a reserve)");

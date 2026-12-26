@@ -43,6 +43,7 @@ fn relay_with(table: &Table, workers: usize, block: u16) -> Relay {
         &config,
         Some((Box::new(table.clone()), Box::new(Net))),
         Vec::new(),
+        crate::dtls::Identity::generate().unwrap(),
     )
     .unwrap()
 }
@@ -321,7 +322,8 @@ fn datagrams_received_through_af_xdp_are_relayed_like_socket_ones() {
     )
     .unwrap();
     let (source, frames, signal) = FakeSource::new();
-    let mut r = Relay::start_with(&config, None, vec![Box::new(source)]).unwrap();
+    let identity = crate::dtls::Identity::generate().unwrap();
+    let mut r = Relay::start_with(&config, None, vec![Box::new(source)], identity).unwrap();
     let (a, b) = (endpoint(), endpoint());
     let mut buf = [0u8; 2048];
     // Two calls, one on each worker.
@@ -553,7 +555,8 @@ fn a_full_worker_hands_new_calls_to_another() {
         "#,
     )
     .unwrap();
-    let mut r = Relay::start_with(&config, None, Vec::new()).unwrap();
+    let identity = crate::dtls::Identity::generate().unwrap();
+    let mut r = Relay::start_with(&config, None, Vec::new(), identity).unwrap();
     let s = || side(endpoint().local_addr().unwrap());
     let first = r.create_call(s(), s()).unwrap(); // worker 0
     let second = r.create_call(s(), s()).unwrap(); // worker 1
@@ -1062,6 +1065,7 @@ fn a_listener_served_by_the_kernel_stays() {
         &config,
         Some((Box::new(table.clone()), Box::new(Net))),
         Vec::new(),
+        crate::dtls::Identity::generate().unwrap(),
     )
     .unwrap();
     let (alice, bob, carol, dave) = (endpoint(), endpoint(), endpoint(), endpoint());

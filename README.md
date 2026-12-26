@@ -60,7 +60,8 @@ proxy is set up.
   A Rust client is in `crates/rtpflux-client`. See
   [Media engine](docs/media-engine.md) for its status.
 - **Keeps calls across restarts** when a state file or Redis is
-  configured; with Redis, another host can take them over.
+  configured, browser calls too when it is stopped gracefully; with Redis,
+  another host can take them over.
 - **Optional kernel fast path.** Settled RTP calls can be forwarded in the
   network driver with XDP, without passing through userspace, including
   calls with DTMF detection, blocking, announcements or recording.

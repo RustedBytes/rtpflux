@@ -97,6 +97,8 @@ pub(super) struct LegInit {
     pub latch: Latch,
     pub partner: Slot,
     pub media: Media,
+    /// Its DTLS-SRTP before the restart.
+    pub kept: Option<Box<super::kept::KeptLeg>>,
 }
 
 /// What a side's legs need besides addresses: SRTP keys, `rtcp-mux`, ICE.
@@ -132,6 +134,10 @@ impl Media {
 }
 
 pub(super) enum Command {
+    /// Give up the keys and SRTP state of the DTLS legs.
+    TakeDtls {
+        reply: SyncSender<super::kept::TakenDtls>,
+    },
     /// `connect` of two calls on this worker: the RTP slots of the legs
     /// joined.
     ConnectLocal {

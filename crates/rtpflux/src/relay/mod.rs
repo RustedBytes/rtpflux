@@ -13,6 +13,7 @@
 mod calls;
 mod commands;
 pub(crate) mod denoise;
+pub mod kept;
 pub mod media_events;
 mod offload;
 pub mod repack;
@@ -124,6 +125,9 @@ pub struct Relay {
     counts: Counts,
     offload: Option<(Sender<OffloadMsg>, JoinHandle<()>)>,
     identity: crate::dtls::Identity,
+    /// DTLS legs of the relay before this one, by port, until their calls
+    /// are restored.
+    kept: HashMap<u16, kept::KeptLeg>,
     /// The recording conversion thread and its queue.
     converter: Option<(Sender<crate::recording::Job>, JoinHandle<()>)>,
     /// What became of finished recordings (counters, recent uploads).
@@ -303,6 +307,17 @@ impl Relay {
     ///
     /// If the configuration was not validated ([`Config::validate`]).
     pub fn start(config: &Config) -> Result<Self, RelayError> {
+        Self::start_as(config, None)
+    }
+
+    /// [`Relay::start`] under `identity` (`None`: a new certificate).
+    fn start_as(
+        config: &Config,
+        identity: Option<crate::dtls::Identity>,
+    ) -> Result<Self, RelayError> {
+        let identity = identity
+            .map_or_else(crate::dtls::Identity::generate, Ok)
+            .map_err(RelayError::Dtls)?;
         let mut sources = Vec::new();
         let xdp: Option<offload::FastPathParts> = if config.xdp.enabled {
             let mut fp = load_xdp(config)?;
@@ -313,7 +328,7 @@ impl Relay {
         } else {
             None
         };
-        Self::start_with(config, xdp, sources)
+        Self::start_with(config, xdp, sources, identity)
     }
 
     /// [`Relay::start`] with the XDP flow table (and the network it
@@ -322,6 +337,7 @@ impl Relay {
         config: &Config,
         xdp: Option<offload::FastPathParts>,
         sources: Vec<Box<dyn xsk::FrameSource>>,
+        identity: crate::dtls::Identity,
     ) -> Result<Self, RelayError> {
         let workers = match config.runtime.workers {
             0 => std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
@@ -333,7 +349,6 @@ impl Relay {
         let (event_tx, events) = std::sync::mpsc::channel();
         let (media_tx, media_rx) = media_events::channel()?;
         let (offload_tx, offload_rx) = std::sync::mpsc::channel();
-        let identity = crate::dtls::Identity::generate().map_err(RelayError::Dtls)?;
         let recording_activity = Arc::new(crate::recording::activity::Activity::default());
         let (jobs, converter) = start_converter(config, &recording_activity, media_tx.clone())?;
         let (rec_writer, writer_thread) = crate::recording::writer::spawn()?;
@@ -420,6 +435,7 @@ impl Relay {
             counts: Counts::default(),
             offload,
             identity,
+            kept: HashMap::new(),
             converter: Some((jobs, converter)),
             recording_activity,
             xdp_flows,

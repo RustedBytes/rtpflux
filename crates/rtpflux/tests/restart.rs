@@ -31,6 +31,8 @@ const STATES: &[&str] = &[
     "rtpflux-created",
     "rtpflux-from-offer",
     "rtpflux-published",
+    "rtpflux-dtls-server",
+    "rtpflux-dtls-client",
 ];
 
 /// A relay keeping its state in `state`, on 64 ports of its own (the
@@ -1519,4 +1521,229 @@ fn a_published_dialog_outlives_the_offer_timeout_after_a_restart() {
     let _ = sdp_of(c.handle(&query).unwrap());
     drop(c);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A daemon on the ports of `STATES`' `name`, its state in `dir`.
+fn daemon(name: &str, dir: &std::path::Path) -> rtpflux::daemon::Daemon {
+    logging::init();
+    let block = STATES.iter().position(|s| *s == name).unwrap();
+    let min = 62_000 + 64 * u16::try_from(block).unwrap();
+    let toml = format!(
+        r#"
+        [control]
+        listen = ["127.0.0.1:0"]
+        [[interface]]
+        name = "lo"
+        address = "127.0.0.1"
+        [ports]
+        min = {min}
+        max = {}
+        [sessions]
+        max = 8
+        state_file = "{}"
+        [runtime]
+        workers = 2
+    "#,
+        min + 63,
+        dir.join("state.json").display()
+    );
+    rtpflux::daemon::Daemon::start(&Config::from_toml(&toml).unwrap()).unwrap()
+}
+
+/// Send an ng request to the daemon; the SDP of its reply.
+fn ng(d: &rtpflux::daemon::Daemon, cookie: &str, pairs: &[(&str, &[u8])]) -> String {
+    let s = endpoint();
+    s.send_to(&request(cookie, pairs), d.control_addrs()[0])
+        .unwrap();
+    let mut buf = [0u8; 8192];
+    let n = s.recv(&mut buf).unwrap();
+    String::from_utf8(sdp_of(&buf[..n])).unwrap()
+}
+
+/// A browser-like endpoint and its SRTP, which outlive the relay.
+struct Browser {
+    sock: UdpSocket,
+    relay: SocketAddr,
+    tx: Protect,
+    rx: Unprotect,
+}
+
+impl Browser {
+    /// Handshake as `role` with the relay's `to`, whose certificate is
+    /// `fingerprint`'s.
+    fn connect(
+        sock: UdpSocket,
+        relay: SocketAddr,
+        me: &rtpflux::dtls::Identity,
+        role: rtpflux_core::dtls::Role,
+        fingerprint: &str,
+    ) -> Browser {
+        use rtpflux::dtls::{Association, Progress};
+        let fp = rtpflux_core::dtls::Fingerprint::parse(fingerprint.as_bytes());
+        let mut assoc = Association::new(me, role, [fp, None]).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        let mut buf = [0u8; 4096];
+        let (inbound, outbound) = loop {
+            assert!(std::time::Instant::now() < end, "no handshake");
+            for d in assoc.take_output() {
+                sock.send_to(&d, relay).unwrap();
+            }
+            let Ok(n) = sock.recv(&mut buf) else { continue };
+            if let Progress::Keyed { inbound, outbound } = assoc.receive(&buf[..n]) {
+                break (inbound, outbound);
+            }
+        };
+        for d in assoc.take_output() {
+            sock.send_to(&d, relay).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        Browser {
+            sock,
+            relay,
+            tx: Protect::from_key(&outbound),
+            rx: Unprotect::from_key(&inbound),
+        }
+    }
+
+    /// RTP and RTCP both ways with `b`, a plain endpoint.
+    fn talks_with(&mut self, b: &UdpSocket, relay_b: SocketAddr, seq: u16) {
+        let mut buf = [0u8; 2048];
+        for s in [&self.sock, b] {
+            s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        }
+        // RTP, and a receiver report on the same port (rtcp-mux).
+        let report = [0x80u8, 201, 0, 1, 0, 0, 0, 7];
+        for (plain, rtcp) in [(rtp(seq), false), (report.to_vec(), true)] {
+            let mut wire = plain.clone();
+            wire.resize(plain.len() + 32, 0);
+            let n = if rtcp {
+                self.tx.rtcp(&mut wire, plain.len())
+            } else {
+                self.tx.rtp(&mut wire, plain.len())
+            }
+            .unwrap();
+            self.sock.send_to(&wire[..n], self.relay).unwrap();
+            let n = b
+                .recv(&mut buf)
+                .unwrap_or_else(|e| panic!("the plain side, {seq}, rtcp {rtcp}: {e}"));
+            assert_eq!(buf[..n], plain[..], "sequence number {seq}");
+
+            b.send_to(&plain, relay_b).unwrap();
+            let n = self.sock.recv(&mut buf).expect("the browser gets it");
+            let n = if rtcp {
+                self.rx.rtcp(&mut buf, n)
+            } else {
+                self.rx.rtp(&mut buf, n)
+            }
+            .expect("under its keys, at an index not used before");
+            assert_eq!(buf[..n], plain[..], "sequence number {seq}");
+        }
+    }
+}
+
+fn attribute<'a>(sdp: &'a str, name: &str) -> &'a str {
+    let line = |l: &'a str| l.strip_prefix("a=")?.strip_prefix(name)?.strip_prefix(':');
+    sdp.lines().find_map(line).expect(name)
+}
+
+/// A browser's call (DTLS-SRTP, `rtcp-mux`) goes on through a restart with
+/// no new handshake, past a sequence number rollover; `browser_offers`: the
+/// relay serves the handshake, else it is the client.
+fn dtls_call_survives(name: &str, browser_offers: bool) {
+    use rtpflux::dtls::Identity;
+    use rtpflux_core::dtls::Role;
+    let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let kept = dir.join("state.json.dtls");
+    let (a, b, me) = (endpoint(), endpoint(), Identity::generate().unwrap());
+    let sdp = |s: &UdpSocket, proto: &str, more: &str| {
+        format!(
+            "v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=-\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\n\
+             m=audio {} {proto} 0\r\na=rtcp-mux\r\n{more}a=sendrecv\r\n",
+            s.local_addr().unwrap().port()
+        )
+    };
+    let secure = |setup: &str| {
+        let more = format!("a=setup:{setup}\r\na=fingerprint:{}\r\n", me.fingerprint());
+        sdp(&a, "UDP/TLS/RTP/SAVPF", &more)
+    };
+    let plain = sdp(&b, "RTP/AVP", "");
+    let (offer, proto, answer) = if browser_offers {
+        (secure("actpass"), "RTP/AVP", plain)
+    } else {
+        (plain, "UDP/TLS/RTP/SAVPF", secure("passive"))
+    };
+    let common: [(&str, &[u8]); 2] = [("call-id", b"browser"), ("from-tag", b"f")];
+    let exchange = |d: &rtpflux::daemon::Daemon, cookie: &str| {
+        let mut o = vec![
+            ("command", &b"offer"[..]),
+            ("sdp", offer.as_bytes()),
+            ("transport-protocol", proto.as_bytes()),
+        ];
+        o.extend(common);
+        let to_answerer = ng(d, &format!("{cookie}-offer"), &o);
+        let mut an = vec![
+            ("command", &b"answer"[..]),
+            ("sdp", answer.as_bytes()),
+            ("to-tag", b"t"),
+        ];
+        an.extend(common);
+        let to_offerer = ng(d, &format!("{cookie}-answer"), &an);
+        if browser_offers {
+            (to_offerer, to_answerer)
+        } else {
+            (to_answerer, to_offerer)
+        }
+    };
+    let port =
+        |sdp: &str| SocketAddr::new("127.0.0.1".parse().unwrap(), media(sdp.as_bytes()).port);
+
+    let d = daemon(name, &dir);
+    let (to_a, to_b) = exchange(&d, "1");
+    let fingerprint = attribute(&to_a, "fingerprint").to_owned();
+    let role = if browser_offers {
+        Role::Client
+    } else {
+        Role::Server
+    };
+    let mut browser =
+        Browser::connect(a.try_clone().unwrap(), port(&to_a), &me, role, &fingerprint);
+    let relay_b = port(&to_b);
+    for seq in [65_534, 65_535, 0] {
+        browser.talks_with(&b, relay_b, seq);
+    }
+
+    let mut d = d;
+    for seq in [1, 2] {
+        assert!(!kept.exists(), "no keys on the disk while it runs");
+        d.stop();
+        assert!(kept.exists());
+        d = daemon(name, &dir);
+        assert!(!kept.exists(), "used once");
+        browser.talks_with(&b, relay_b, seq);
+    }
+    // A re-INVITE changes nothing: the same certificate, the same keys.
+    let (again, _) = exchange(&d, "2");
+    assert_eq!(attribute(&again, "fingerprint"), fingerprint);
+    browser.talks_with(&b, relay_b, 3);
+    if browser_offers {
+        // The browser may still start over.
+        let sock = a.try_clone().unwrap();
+        let mut browser = Browser::connect(sock, port(&again), &me, role, &fingerprint);
+        browser.talks_with(&b, relay_b, 4);
+    }
+    d.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_browser_call_survives_restarts() {
+    dtls_call_survives("rtpflux-dtls-server", true);
+}
+
+#[test]
+fn a_browser_call_the_relay_offered_survives_restarts() {
+    dtls_call_survives("rtpflux-dtls-client", false);
 }
