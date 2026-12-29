@@ -118,7 +118,7 @@ services:
   # socket and rtpflux's ng address are the bench's. The official image,
   # pinned: OpenSIPS 3.6.10 on Debian trixie.
   opensips:
-    image: docker.io/opensips/opensips@sha256:413c4e2fd2a8c8e596f77db09bc1d18adb7cf8af61aed84d46ea32cb9c545a6d
+    image: docker.io/opensips/opensips@sha256:dda91109d94ec59137f98863a0970b87d3337479d534845844a796fc7846946e
     entrypoint: ["sh", "-c"]
     command:
       - >-
